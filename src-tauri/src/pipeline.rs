@@ -47,6 +47,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -57,6 +58,7 @@ use crate::audio::recorder::{CaptureWarning, Recorder};
 use crate::config::AppConfig;
 use crate::db::Db;
 use crate::hotkey::{self, HotkeyEvent, Mode};
+use crate::paste::PasteOutcome;
 use crate::state::{PIPELINE_IDLE, PIPELINE_PREPARING, PIPELINE_PROCESSING, PIPELINE_RECORDING};
 use crate::transcribe::Transcriber;
 use crate::{events, greppy, llm, overlay, paste};
@@ -96,6 +98,9 @@ fn emit_pipeline_status(app: &tauri::AppHandle, phase: &str, mode: Option<Mode>)
 /// Recordings shorter than this (250 ms at 16 kHz) are a fumbled tap; whisper
 /// tends to answer them with an invented phrase.
 const MIN_TRANSCRIBABLE_SAMPLES: usize = 4_000;
+
+/// How long the overlay says a paste failed.
+const PASTE_NOTICE: Duration = Duration::from_secs(6);
 
 /// Greppy code-context snippet limit for plain Transcribe mode (matches
 /// `cli.py`'s `--context-limit` default of 5).
@@ -497,9 +502,16 @@ impl Worker {
 
         // --- Paste at cursor ------------------------------------------------
         emit_pipeline_status(&self.app, "pasting", Some(mode));
-        paste::paste_at_cursor(&final_text).context("pasting at cursor")?;
-
-        emit_pipeline_status(&self.app, "done", Some(mode));
+        match paste::paste_at_cursor(&final_text).context("pasting at cursor")? {
+            PasteOutcome::Pasted => emit_pipeline_status(&self.app, "done", Some(mode)),
+            PasteOutcome::ClipboardOnly => {
+                // The main window is usually hidden, so say it on the overlay.
+                emit_pipeline_status(&self.app, "paste_failed", Some(mode));
+                if let Err(e) = overlay::show_briefly(&self.app, PASTE_NOTICE) {
+                    tracing::warn!(error = %e, "could not show the paste notice");
+                }
+            }
+        }
         tracing::info!(?mode, "utterance complete");
         Ok(())
     }

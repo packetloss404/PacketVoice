@@ -18,10 +18,9 @@
 //! 3. **Synthetic paste.** `Cmd+V` on macOS, `Ctrl+V` on Windows/Linux, via
 //!    `enigo`.
 //! 4. **Clipboard-first fallback.** If the synthetic paste fails, the text is
-//!    *already on the clipboard*, so this is a soft failure: log a warning,
-//!    best-effort notify the user, and return `Ok(())` — do **not** hard-error.
-//!    (Matches `output.py`, which falls back to a notification sound, and
-//!    `PasteService`, which beeps on exception.)
+//!    *already on the clipboard*, so this is a soft failure: log a warning and
+//!    return [`PasteOutcome::ClipboardOnly`] so the pipeline can tell the user
+//!    to paste it themselves — do **not** hard-error.
 //!
 //! ## Wayland caveat (plan §7 follow-up — TODO)
 //! `enigo`'s synthetic input is X11-oriented (it talks XTEST). Under a native
@@ -61,20 +60,29 @@ fn paste_modifier() -> Key {
     Key::Control
 }
 
+/// Where a transcription ended up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteOutcome {
+    /// The paste keystroke was sent (or there was nothing to paste).
+    Pasted,
+    /// The text is on the clipboard but the keystroke could not be sent.
+    ClipboardOnly,
+}
+
 /// Copy `text` to the system clipboard and simulate a paste keystroke at the
 /// cursor.
 ///
-/// Returns `Ok(())` when the text reaches the clipboard, *even if the synthetic
-/// paste itself fails* — in that case the text is still on the clipboard for a
-/// manual paste (clipboard-first semantics). The only hard error is failure to
+/// Succeeds when the text reaches the clipboard, *even if the synthetic paste
+/// itself fails* — in that case it returns [`PasteOutcome::ClipboardOnly`] and
+/// the text is there for a manual paste (clipboard-first semantics). The only hard error is failure to
 /// access the clipboard at all, which means there is nothing for the user to
 /// fall back to.
-pub fn paste_at_cursor(text: &str) -> Result<()> {
+pub fn paste_at_cursor(text: &str) -> Result<PasteOutcome> {
     // Don't clobber the clipboard with empty/whitespace-only output (parity with
     // `output.py`, which skips empty text outright).
     if text.trim().is_empty() {
         tracing::debug!("paste_at_cursor: skipping empty/whitespace-only text");
-        return Ok(());
+        return Ok(PasteOutcome::Pasted);
     }
 
     // (1) Clipboard first — the load-bearing step. If this fails there is no
@@ -90,6 +98,7 @@ pub fn paste_at_cursor(text: &str) -> Result<()> {
     match simulate_paste() {
         Ok(()) => {
             tracing::info!("auto-paste succeeded");
+            Ok(PasteOutcome::Pasted)
         }
         Err(e) => {
             // (4) Clipboard-first fallback: warn, best-effort notify, return Ok.
@@ -97,11 +106,9 @@ pub fn paste_at_cursor(text: &str) -> Result<()> {
                 error = %e,
                 "auto-paste failed; text remains on the clipboard for manual paste"
             );
-            notify_manual_paste_needed();
+            Ok(PasteOutcome::ClipboardOnly)
         }
     }
-
-    Ok(())
 }
 
 /// Release any held paste modifier, settle, then send the OS paste chord via
@@ -146,23 +153,6 @@ fn simulate_paste() -> Result<()> {
     std::thread::sleep(std::time::Duration::from_millis(SUPPRESS_DRAIN_MS));
 
     Ok(())
-}
-
-/// Best-effort user notification that an auto-paste failed and the text is
-/// waiting on the clipboard for a manual paste.
-///
-/// The Python/`C#` references play a system beep here. We don't have an audio
-/// dependency wired in this module, so we emit a tracing event that the pipeline
-/// layer can surface (e.g. via a Tauri notification or tray balloon). This is
-/// intentionally infallible — a failed notification must never escalate a soft
-/// paste failure into a hard error.
-fn notify_manual_paste_needed() {
-    // The pipeline/event layer (Phase 4) can subscribe to this target to raise a
-    // user-facing toast. Kept dependency-free so paste.rs stays self-contained.
-    tracing::warn!(
-        target: "packetvoice::user_notification",
-        "transcription copied to clipboard — auto-paste failed, paste manually (Ctrl/Cmd+V)"
-    );
 }
 
 #[cfg(test)]

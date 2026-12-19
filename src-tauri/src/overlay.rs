@@ -26,6 +26,9 @@
 //! `tauri::Builder::macos_private_api`) or this window will render with an
 //! opaque background on macOS. Windows/Linux only need `.transparent(true)`.
 
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
 use serde_json::Value;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -66,6 +69,7 @@ pub fn ensure(app: &tauri::AppHandle) -> tauri::Result<()> {
     .always_on_top(true) // float over the user's active app
     .skip_taskbar(true) // don't show up in the taskbar / app switcher
     .focused(false) // never steal focus from the app being dictated into
+    .focusable(false) // ...including each later time it is shown
     .resizable(false)
     .shadow(false) // a shadow would draw an opaque-ish box around the pill
     .visible(false) // start hidden; pipeline calls show() on record start
@@ -83,8 +87,36 @@ pub fn ensure(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Counts calls to [`show`], so a delayed hide can tell whether the overlay
+/// has since been shown for something else.
+static SHOW_COUNT: Mutex<u64> = Mutex::new(0);
+
+fn show_count() -> MutexGuard<'static, u64> {
+    SHOW_COUNT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Show the overlay for `duration`, then hide it again unless a new recording
+/// has taken it over in the meantime.
+pub fn show_briefly(app: &tauri::AppHandle, duration: Duration) -> tauri::Result<()> {
+    show(app)?;
+    let shown = *show_count();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        // Held across the hide so a recording can't start in between.
+        let current = show_count();
+        if *current == shown {
+            let _ = hide(&app);
+        }
+    });
+    Ok(())
+}
+
 /// Show the overlay (creating it first if needed).
 pub fn show(app: &tauri::AppHandle) -> tauri::Result<()> {
+    *show_count() += 1;
     ensure(app)?;
     if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
         // Re-anchor on each show in case the display layout changed since

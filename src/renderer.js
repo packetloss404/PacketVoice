@@ -65,6 +65,7 @@ const PIPELINE_MESSAGES = {
   saving: 'Saving transcription history…',
   pasting: 'Pasting at the cursor…',
   done: 'Transcription pasted.',
+  paste_failed: `Could not paste. The text is on your clipboard; press ${navigator.userAgent.includes('Mac') ? 'Cmd+V' : 'Ctrl+V'}.`,
   failed: 'Transcription failed. Check the PacketVoice log for details.',
   permission_needed: 'PacketVoice needs an operating-system permission before hotkeys can work.',
   cancelled: 'Cancelled. Nothing was pasted or saved.',
@@ -86,7 +87,7 @@ function showPipelineStatus(phase, mode) {
 
   const isMicWarning = phase === 'mic_fallback' || phase === 'mic_stalled';
   if (isMicWarning) captureWarning = PIPELINE_MESSAGES[phase];
-  const isOutcome = ['done', 'cancelled', 'too_short', 'no_speech', 'failed'].includes(phase);
+  const isOutcome = ['done', 'paste_failed', 'cancelled', 'too_short', 'no_speech', 'failed'].includes(phase);
 
   let text = PIPELINE_MESSAGES[phase] || phase.replaceAll('_', ' ');
   if (isOutcome && captureWarning) text += ` ${captureWarning}`;
@@ -94,7 +95,7 @@ function showPipelineStatus(phase, mode) {
     ? ` (${mode})`
     : '';
   message.textContent = text + modeSuffix;
-  banner.classList.toggle('error', isMicWarning || ['failed', 'not_ready', 'busy', 'permission_needed', 'model_unavailable'].includes(phase));
+  banner.classList.toggle('error', isMicWarning || ['paste_failed', 'failed', 'not_ready', 'busy', 'permission_needed', 'model_unavailable'].includes(phase));
   banner.classList.toggle('success', ['ready', 'done'].includes(phase));
   banner.hidden = false;
 

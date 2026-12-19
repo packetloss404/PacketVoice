@@ -35,6 +35,9 @@ const WARNINGS = {
   mic_fallback: "Using the default mic",
   mic_stalled: "Mic stopped sending audio",
 };
+// Shown in place of the bars after a recording whose paste failed.
+let notice = "";
+const PASTE_KEYS = navigator.userAgent.includes("Mac") ? "Cmd+V" : "Ctrl+V";
 
 // Handle HiDPI + the transparent window's CSS size. Re-measured on resize.
 let dpr = 1;
@@ -66,6 +69,12 @@ function draw() {
   ctx.clearRect(0, 0, w, h);
 
   const centerY = h / 2;
+
+  if (notice && !recording) {
+    drawNotice(w, centerY);
+    requestAnimationFrame(draw);
+    return;
+  }
 
   // Layout: ~5% padding each side, small inter-bar spacing — ports the geometry
   // from ui_tkinter.draw_waveform.
@@ -113,6 +122,19 @@ function draw() {
   requestAnimationFrame(draw);
 }
 
+// The window is transparent, so the text needs its own backing to be legible.
+function drawNotice(w, centerY) {
+  ctx.font = `600 ${13 * dpr}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const width = Math.min(w, ctx.measureText(notice).width + 28 * dpr);
+  const height = 32 * dpr;
+  ctx.fillStyle = "#121212";
+  drawRoundedBar((w - width) / 2, centerY - height / 2, width, height, 8 * dpr);
+  ctx.fillStyle = WARNING_COLOR;
+  ctx.fillText(notice, w / 2, centerY);
+}
+
 // Rounded-rectangle bar. Falls back to a plain rect where roundRect is missing.
 function drawRoundedBar(x, y, w, h, r) {
   if (typeof ctx.roundRect === "function") {
@@ -144,12 +166,16 @@ if (tauri && tauri.event && typeof tauri.event.listen === "function") {
   listen("pipeline-status", (event) => {
     const phase = (event.payload || {}).phase;
     if (Object.hasOwn(WARNINGS, phase)) warning = WARNINGS[phase];
+    if (phase === "paste_failed") notice = `Couldn't paste. Press ${PASTE_KEYS}`;
   });
 
   listen("recording-state", (event) => {
     const payload = event.payload || {};
     recording = !!payload.recording;
-    if (recording) warning = "";
+    if (recording) {
+      warning = "";
+      notice = "";
+    }
     if (!recording) {
       // Stopped: drop the targets so the bars settle back to the idle line.
       targetLevels = new Array(NUM_BARS).fill(0);
