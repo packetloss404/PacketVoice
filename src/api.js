@@ -103,6 +103,34 @@
     return invoke('list_audio_devices');
   }
 
+  function deleteEntry(id) {
+    return invoke('delete_entry', { id: id });
+  }
+
+  function setLanguage(language) {
+    return invoke('set_language', { language: language });
+  }
+
+  function setMaxRecordingSeconds(seconds) {
+    return invoke('set_max_recording_seconds', { seconds: seconds });
+  }
+
+  function testAudioDevice(index, name, id) {
+    return invoke('test_audio_device', { index: index, name: name, id: id });
+  }
+
+  function listModels() {
+    return invoke('list_models');
+  }
+
+  function downloadModel(model) {
+    return invoke('download_model', { model: model });
+  }
+
+  function deleteModel(model) {
+    return invoke('delete_model', { model: model });
+  }
+
   // --- Events (Rust -> frontend via emit) ---------------------------------
 
   // Subscribe to the 'history-updated' event (replaces chokidar watch + 5s poll).
@@ -138,6 +166,10 @@
     return subscribe('permission-needed', cb);
   }
 
+  function onModelProgress(cb) {
+    return subscribe('model-progress', cb);
+  }
+
   global.vtt = {
     available: hasTauri,
     getEntries: getEntries,
@@ -159,7 +191,15 @@
     onHistoryUpdated: onHistoryUpdated,
     onPipelineStatus: onPipelineStatus,
     onRecordingState: onRecordingState,
-    onPermissionNeeded: onPermissionNeeded
+    onPermissionNeeded: onPermissionNeeded,
+    deleteEntry: deleteEntry,
+    setLanguage: setLanguage,
+    setMaxRecordingSeconds: setMaxRecordingSeconds,
+    testAudioDevice: testAudioDevice,
+    listModels: listModels,
+    downloadModel: downloadModel,
+    deleteModel: deleteModel,
+    onModelProgress: onModelProgress
   };
 
   if (!hasTauri && global.console && global.console.warn) {

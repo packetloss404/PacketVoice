@@ -184,6 +184,13 @@ pub fn run() {
             commands::get_gemini_key_status,
             commands::set_gemini_api_key,
             commands::set_orb_position,
+            commands::delete_entry,
+            commands::set_language,
+            commands::set_max_recording_seconds,
+            commands::test_audio_device,
+            commands::list_models,
+            commands::download_model,
+            commands::delete_model,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PacketVoice application");

@@ -157,6 +157,17 @@ impl AppState {
             .and_then(|guard| guard.transcriber.clone())
     }
 
+    /// Drop the cached transcriber if it was built for `model`, e.g. because
+    /// that model's file is being deleted.
+    pub fn forget_transcriber(&self, model: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.transcriber_model.as_deref() == Some(model) {
+                guard.transcriber = None;
+                guard.transcriber_model = None;
+            }
+        }
+    }
+
     /// Get-or-create the shared whisper transcriber for `model`, rebuilding when
     /// the configured model name changes.
     ///

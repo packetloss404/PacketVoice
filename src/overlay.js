@@ -27,6 +27,14 @@ const ctx = canvas.getContext("2d");
 let targetLevels = new Array(NUM_BARS).fill(0);
 let renderLevels = new Array(NUM_BARS).fill(0);
 let recording = false;
+// Set when the microphone falls back or stops; drawn over the bars, since the
+// main window is usually hidden while dictating.
+let warning = "";
+const WARNING_COLOR = "#fbbf24";
+const WARNINGS = {
+  mic_fallback: "Using the default mic",
+  mic_stalled: "Mic stopped sending audio",
+};
 
 // Handle HiDPI + the transparent window's CSS size. Re-measured on resize.
 let dpr = 1;
@@ -80,7 +88,7 @@ function draw() {
     let barHeight;
     let color;
     if (recording) {
-      color = BAR_COLOR;
+      color = warning ? WARNING_COLOR : BAR_COLOR;
       barHeight = Math.max(minHeight, level * h * 0.7);
       barHeight = Math.min(barHeight, h * 0.85);
     } else {
@@ -92,6 +100,14 @@ function draw() {
 
     ctx.fillStyle = color;
     drawRoundedBar(x, y1, barWidth, barHeight, radius);
+  }
+
+  if (recording && warning) {
+    ctx.fillStyle = WARNING_COLOR;
+    ctx.font = `${11 * dpr}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(warning, w / 2, 2 * dpr);
   }
 
   requestAnimationFrame(draw);
@@ -125,9 +141,15 @@ if (tauri && tauri.event && typeof tauri.event.listen === "function") {
     }
   });
 
+  listen("pipeline-status", (event) => {
+    const phase = (event.payload || {}).phase;
+    if (Object.hasOwn(WARNINGS, phase)) warning = WARNINGS[phase];
+  });
+
   listen("recording-state", (event) => {
     const payload = event.payload || {};
     recording = !!payload.recording;
+    if (recording) warning = "";
     if (!recording) {
       // Stopped: drop the targets so the bars settle back to the idle line.
       targetLevels = new Array(NUM_BARS).fill(0);

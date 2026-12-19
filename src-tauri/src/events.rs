@@ -22,6 +22,9 @@ pub const WAVEFORM_LEVELS: &str = "waveform-levels";
 /// Pipeline progress `{ phase: string, mode: string }` (Phase 4+).
 pub const PIPELINE_STATUS: &str = "pipeline-status";
 
+/// Model download progress `{ model, percent }`.
+pub const MODEL_PROGRESS: &str = "model-progress";
+
 /// A platform permission is required `{ kind: string }` (Phase 3, macOS).
 pub const PERMISSION_NEEDED: &str = "permission-needed";
 
@@ -84,6 +87,19 @@ pub fn emit_pipeline_status<R: Runtime>(app: &AppHandle<R>, phase: &str, mode: &
     let payload = PipelineStatusPayload { phase, mode };
     if let Err(e) = app.emit(PIPELINE_STATUS, payload) {
         tracing::warn!(error = %e, "failed to emit pipeline-status event");
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct ModelProgressPayload<'a> {
+    model: &'a str,
+    percent: u64,
+}
+
+/// Emit [`MODEL_PROGRESS`] while a model downloads.
+pub fn emit_model_progress<R: Runtime>(app: &AppHandle<R>, model: &str, percent: u64) {
+    if let Err(e) = app.emit(MODEL_PROGRESS, ModelProgressPayload { model, percent }) {
+        tracing::warn!(error = %e, "failed to emit model-progress event");
     }
 }
 

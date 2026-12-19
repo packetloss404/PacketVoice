@@ -23,7 +23,8 @@ use serde_json::Value;
 use std::sync::{Mutex, MutexGuard};
 use tauri::State;
 
-use crate::audio::devices::{list_input_devices, AudioDevice};
+use crate::audio::devices::{list_input_devices, AudioDevice, DeviceChoice, SYSTEM_DEFAULT};
+use crate::audio::recorder::{CaptureWarning, Recorder};
 use crate::config::AppConfig;
 use crate::db::{Db, Entry, Statistics};
 use crate::state::AppState;
@@ -136,6 +137,169 @@ pub fn load_config() -> Result<Value, String> {
     cfg_for_frontend(&cfg)
 }
 
+/// Delete one history entry.
+#[tauri::command]
+pub fn delete_entry(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<(), String> {
+    if !open_db(&state)?
+        .delete_entry(id)
+        .map_err(|e| e.to_string())?
+    {
+        return Err("that entry no longer exists".to_string());
+    }
+    crate::events::emit_history_updated(&app);
+    Ok(())
+}
+
+/// Set the spoken language (`"auto"` or a whisper code).
+#[tauri::command]
+pub fn set_language(language: String) -> Result<Value, String> {
+    if !crate::config::is_supported_language(&language) {
+        return Err("unsupported language".to_string());
+    }
+    let _guard = lock_config_mutation()?;
+    let mut cfg = load_cfg()?;
+    cfg.language = Some(language);
+    save_cfg(&cfg)?;
+    cfg_for_frontend(&cfg)
+}
+
+/// Set how long a recording may run before it stops itself.
+#[tauri::command]
+pub fn set_max_recording_seconds(seconds: u32) -> Result<Value, String> {
+    let range = crate::config::MAX_RECORDING_SECONDS_RANGE;
+    if !range.contains(&seconds) {
+        return Err(format!(
+            "choose between {} and {} seconds",
+            range.start(),
+            range.end()
+        ));
+    }
+    let _guard = lock_config_mutation()?;
+    let mut cfg = load_cfg()?;
+    cfg.max_recording_seconds = Some(seconds);
+    save_cfg(&cfg)?;
+    crate::hotkey::set_max_hold_secs(u64::from(seconds));
+    cfg_for_frontend(&cfg)
+}
+
+/// What a short test recording from a microphone picked up.
+#[derive(serde::Serialize)]
+pub struct MicTest {
+    pub device_name: String,
+    /// Loudest sample, 0..1.
+    pub peak: f32,
+    /// Average loudness, 0..1.
+    pub rms: f32,
+    pub warning: Option<String>,
+}
+
+/// Record from a microphone for 1.5 s and report its level. The audio is
+/// measured and dropped, never stored or transcribed.
+#[tauri::command]
+pub async fn test_audio_device(
+    index: Option<i64>,
+    name: Option<String>,
+    id: Option<String>,
+) -> Result<MicTest, String> {
+    let choice = DeviceChoice { id, index, name };
+    tauri::async_runtime::spawn_blocking(move || run_mic_test(&choice))
+        .await
+        .map_err(|e| format!("microphone test failed: {e}"))?
+}
+
+fn run_mic_test(choice: &DeviceChoice) -> Result<MicTest, String> {
+    let fell_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fell_back_seen = std::sync::Arc::clone(&fell_back);
+    let guard = Recorder::new()
+        .start(
+            choice,
+            2,
+            |_| {},
+            move |warning| {
+                if warning == CaptureWarning::FellBack {
+                    fell_back_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            },
+        )
+        .map_err(|e| format!("could not open the microphone: {e:#}"))?;
+    let device_name = guard.device_name().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    let samples = guard.into_buffer().map_err(|e| format!("{e:#}"))?;
+
+    let peak = samples.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
+    let rms = if samples.is_empty() {
+        0.0
+    } else {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    };
+    let warning = if samples.is_empty() {
+        Some(
+            "The microphone opened but sent no audio. Check the system's microphone privacy settings.",
+        )
+    } else if fell_back.load(std::sync::atomic::Ordering::SeqCst) {
+        Some("The selected microphone is unavailable, so the system default was tested.")
+    } else if peak < 0.001 {
+        Some("The signal is nearly silent. Check mute and input level.")
+    } else {
+        None
+    };
+    Ok(MicTest {
+        device_name,
+        peak,
+        rms,
+        warning: warning.map(str::to_string),
+    })
+}
+
+/// Every supported model and whether it is downloaded.
+#[tauri::command]
+pub fn list_models() -> Result<Vec<crate::models::ModelInfo>, String> {
+    crate::models::list_models().map_err(|e| format!("{e:#}"))
+}
+
+/// Download a model ahead of first use, emitting `model-progress`.
+#[tauri::command]
+pub async fn download_model(app: tauri::AppHandle, model: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last = u64::MAX;
+        crate::models::resolve_or_download_with(&model, |done, total| {
+            let percent = done * 100 / total.max(1);
+            if percent != last {
+                last = percent;
+                crate::events::emit_model_progress(&app, &model, percent);
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("model download failed: {e}"))?
+}
+
+/// Delete a downloaded model. The selected model is refused, since the next
+/// recording would only download it again.
+#[tauri::command]
+pub async fn delete_model(state: State<'_, AppState>, model: String) -> Result<(), String> {
+    let model = crate::models::normalize_model_name(&model)
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let selected = load_cfg()?.whisper_model;
+    if crate::models::normalize_model_name(&selected).is_ok_and(|selected| selected == model) {
+        return Err("choose a different model before deleting this one".to_string());
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.forget_transcriber(&model);
+        crate::models::delete_model(&model).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("model delete failed: {e}"))?
+}
+
 /// Enumerate input audio devices via cpal's default host.
 ///
 /// Replaces the old Electron `navigator.mediaDevices.enumerateDevices()`. Returns
@@ -164,14 +328,18 @@ pub fn set_audio_device(
                 .as_deref()
                 .map(str::trim)
                 .filter(|name| !name.is_empty());
+            // The stable id wins; index and name cover callers without one.
             let selected = devices
                 .iter()
-                .find(|device| {
-                    device.index == index
-                        && match supplied_name {
-                            Some(name) => device.name == name,
-                            None => true,
-                        }
+                .find(|device| id.is_some() && device.id == id)
+                .or_else(|| {
+                    devices.iter().find(|device| {
+                        device.index == index
+                            && match supplied_name {
+                                Some(name) => device.name == name,
+                                None => true,
+                            }
+                    })
                 })
                 .or_else(|| {
                     supplied_name.and_then(|name| devices.iter().find(|device| device.name == name))
@@ -180,7 +348,7 @@ pub fn set_audio_device(
             (Some(selected.index), selected.name.clone())
         }
         Some(_) => return Err("audio device index cannot be negative".to_string()),
-        None => (None, "System default".to_string()),
+        None => (None, SYSTEM_DEFAULT.to_string()),
     };
     if id.as_deref().is_some_and(|id| id.len() > 512) {
         return Err("audio device id is too long".to_string());

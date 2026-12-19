@@ -260,7 +260,12 @@ fn transcribe_from_json(
 
     let start = std::time::Instant::now();
     let text = t
-        .transcribe(&samples, custom_words)
+        .transcribe(
+            &samples,
+            custom_words,
+            AppConfig::load().unwrap_or_default().language(),
+            None,
+        )
         .map_err(|e| TranscribeError::ServerError(e.context("transcription failed")))?;
     let duration_ms = start.elapsed().as_millis() as u64;
 

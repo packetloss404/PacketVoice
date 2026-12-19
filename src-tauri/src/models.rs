@@ -111,6 +111,49 @@ pub fn normalize_model_name(model: &str) -> Result<&str> {
     }
 }
 
+/// A model the user can pick, and whether it is already on disk.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ModelInfo {
+    pub name: &'static str,
+    pub size_bytes: u64,
+    pub installed: bool,
+}
+
+/// Every supported model with its download size and on-disk state. "Installed"
+/// is a length check; the checksum is verified when the model is used.
+pub fn list_models() -> Result<Vec<ModelInfo>> {
+    let dir = models_dir()?;
+    Ok(MODEL_METADATA
+        .iter()
+        .map(|metadata| ModelInfo {
+            name: metadata.name,
+            size_bytes: metadata.size,
+            installed: fs::metadata(dir.join(format!("ggml-{}.bin", metadata.name)))
+                .is_ok_and(|file| file.len() == metadata.size),
+        })
+        .collect())
+}
+
+/// Remove a downloaded model and its checksum marker.
+pub fn delete_model(model: &str) -> Result<()> {
+    // The validated name is what keeps this inside the models directory.
+    let model = normalize_model_name(model)?;
+    let _guard = MODEL_RESOLUTION_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Whisper model resolution lock poisoned"))?;
+    let path = models_dir()?.join(format!("ggml-{model}.bin"));
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("failed to delete {}", path.display()));
+        }
+    }
+    let _ = fs::remove_file(checksum_path(&path));
+    tracing::info!(model, "deleted whisper model");
+    Ok(())
+}
+
 /// Resolve the local path to `ggml-<model>.bin`, downloading it on first run.
 ///
 /// Returns `~/.vibetotext/models/ggml-<model>.bin`. If the file already exists it
@@ -121,6 +164,14 @@ pub fn normalize_model_name(model: &str) -> Result<&str> {
 /// `large-v3`, or `large-v3-turbo` — used verbatim in the `ggml-<model>.bin`
 /// filename and URL.
 pub fn resolve_or_download(model: &str) -> Result<PathBuf> {
+    resolve_or_download_with(model, |_, _| {})
+}
+
+/// [`resolve_or_download`] that reports `(bytes so far, total)` while fetching.
+pub fn resolve_or_download_with(
+    model: &str,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<PathBuf> {
     let model = normalize_model_name(model)?;
     let _guard = MODEL_RESOLUTION_LOCK
         .lock()
@@ -159,7 +210,7 @@ pub fn resolve_or_download(model: &str) -> Result<PathBuf> {
     let url = format!("{HF_GGML_BASE}/{file_name}");
     tracing::info!(model = %model, %url, "downloading whisper model");
 
-    download_to_file(&url, &temp_path, metadata).with_context(|| {
+    download_to_file(&url, &temp_path, metadata, &mut progress).with_context(|| {
         // Best-effort cleanup so a failed download can be cleanly retried.
         let _ = fs::remove_file(&temp_path);
         format!("failed to download whisper model '{model}' from {url}")
@@ -192,7 +243,12 @@ fn models_dir() -> Result<PathBuf> {
 
 /// Download `url` into `dest` (blocking). The model files are large (tens of MB
 /// to >1 GB), so the response is streamed to disk rather than buffered in RAM.
-fn download_to_file(url: &str, dest: &std::path::Path, metadata: ModelMetadata) -> Result<()> {
+fn download_to_file(
+    url: &str,
+    dest: &std::path::Path,
+    metadata: ModelMetadata,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<()> {
     let mut resp = reqwest::blocking::Client::builder()
         // Bound connect, and cap the whole transfer at 30 min, so a dead/stalled
         // socket can't wedge the caller forever (the pipeline worker calls this
@@ -241,6 +297,7 @@ fn download_to_file(url: &str, dest: &std::path::Path, metadata: ModelMetadata) 
         hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read])
             .context("failed to stream model bytes to disk")?;
+        progress(total, metadata.size);
     }
     file.sync_all().context("failed to flush model to disk")?;
 

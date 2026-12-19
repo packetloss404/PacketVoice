@@ -133,7 +133,11 @@ pub(super) fn get_entries(
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-/// Total row count — small helper used by callers/tests.
+/// Delete one entry by id. Returns false if no such row exists.
+pub(super) fn delete_entry(conn: &Connection, id: i64) -> Result<bool, DbError> {
+    Ok(conn.execute("DELETE FROM entries WHERE id = ?1", params![id])? > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

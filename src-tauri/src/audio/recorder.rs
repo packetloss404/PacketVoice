@@ -36,12 +36,15 @@
 //! written-but-unverified in this environment and guarded only by cpal's own
 //! cross-platform abstraction.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream, StreamConfig};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 
+use crate::audio::devices::{choose_device, list_input_devices, DeviceChoice};
 use crate::audio::waveform;
 
 /// Target capture rate — matches `recorder.py` (`sample_rate=16000`).
@@ -56,6 +59,59 @@ const NUM_BARS: usize = 25;
 /// Window of samples (at 16 kHz) handed to the waveform analyzer per update.
 /// Matches `recorder.py`'s `FFT_SIZE = 512` so band-mapping/smoothing line up.
 const WAVEFORM_WINDOW: usize = 512;
+
+/// How often the watchdog looks for fresh audio.
+const WATCH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Watchdog ticks without a new block before the microphone counts as stalled
+/// (about two seconds, far longer than a healthy device ever pauses).
+const STALL_TICKS: u32 = 20;
+
+/// Something went wrong with the microphone that the user should hear about.
+/// Recording carries on: whatever was captured is still transcribed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureWarning {
+    /// The saved microphone is gone; the system default is being used.
+    FellBack,
+    /// The device stopped delivering audio, or its stream reported an error.
+    Stalled,
+}
+
+/// Detects a device that goes quiet without raising a stream error, which is
+/// what a Bluetooth headset dropping its link often does.
+struct StallWatch {
+    last_blocks: u64,
+    quiet_ticks: u32,
+}
+
+impl StallWatch {
+    fn new() -> Self {
+        Self {
+            last_blocks: 0,
+            quiet_ticks: 0,
+        }
+    }
+
+    /// Feed the block count once per tick; true once it has stopped advancing.
+    fn observe(&mut self, blocks: u64) -> bool {
+        if blocks != self.last_blocks {
+            self.last_blocks = blocks;
+            self.quiet_ticks = 0;
+        } else {
+            self.quiet_ticks = self.quiet_ticks.saturating_add(1);
+        }
+        self.quiet_ticks >= STALL_TICKS
+    }
+}
+
+/// Stops the watchdog thread when the session that owns it goes away.
+struct WatchStop(Arc<AtomicBool>);
+
+impl Drop for WatchStop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 /// Owns the cpal `Stream` + the shared audio buffer for one recording session.
 ///
@@ -78,9 +134,19 @@ struct Session {
     stream: Stream,
     /// Full captured audio, already resampled to 16 kHz mono f32.
     buffer: Arc<Mutex<Vec<f32>>>,
+    /// Name of the device actually opened.
+    device_name: String,
+    _watch: WatchStop,
 }
 
 impl RecordingGuard {
+    /// Name of the microphone this session opened.
+    pub fn device_name(&self) -> &str {
+        self.session
+            .as_ref()
+            .map_or("", |session| session.device_name.as_str())
+    }
+
     /// Stop the stream and return the captured 16 kHz mono f32 samples.
     ///
     /// Consumes the guard; calling it again is a type error. The cpal stream
@@ -156,29 +222,30 @@ impl Recorder {
     /// Begin capturing from the selected input device and return a guard
     /// owning the live `cpal::Stream` and audio buffer.
     ///
-    /// * `device_index` — host input-device index (see module docs). `None` or an
-    ///   out-of-range value selects the system default input.
+    /// * `choice` — the saved microphone (see [`choose_device`]).
+    /// * `max_seconds` — hard ceiling on retained audio, so a missed key
+    ///   release cannot grow the buffer without bound.
     /// * `on_level` — invoked periodically (roughly every [`WAVEFORM_WINDOW`]
-    ///   16 kHz samples) with a freshly computed 25-bar waveform, suitable for
-    ///   emitting the `waveform-levels[25]` event.
+    ///   16 kHz samples) with a freshly computed 25-bar waveform.
+    /// * `on_warning` — invoked when the microphone falls back or stalls.
     ///
-    /// The captured audio is resampled to 16 kHz mono f32 and accumulated; call
-    /// [`RecordingGuard::into_buffer`] to consume the guard and retrieve the
-    /// audio. Dropping the guard without `into_buffer` (e.g. on a panic)
-    /// releases the cpal stream; a `tracing::warn!` is emitted so we notice.
-    pub fn start<F>(
+    /// The captured audio is resampled to 16 kHz mono f32; call
+    /// [`RecordingGuard::into_buffer`] to retrieve it. Dropping the guard
+    /// without `into_buffer` releases the stream and discards the audio.
+    pub fn start<F, W>(
         &self,
-        device_index: Option<i64>,
-        device_name: Option<&str>,
+        choice: &DeviceChoice,
+        max_seconds: u32,
         on_level: F,
+        on_warning: W,
     ) -> Result<RecordingGuard>
     where
         F: Fn([f32; NUM_BARS]) + Send + 'static,
+        W: Fn(CaptureWarning) + Send + 'static,
     {
         let host = cpal::default_host();
-        let reconciled_index =
-            crate::audio::devices::resolve_input_device_index(device_index, device_name);
-        let device = select_device(&host, reconciled_index)?;
+        let (index, fell_back) = choose_device(&list_input_devices(), choice);
+        let device = select_device(&host, index)?;
         let device_name = device
             .description()
             .map(|d| d.name().to_string())
@@ -209,10 +276,15 @@ impl Recorder {
         );
 
         let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let blocks = Arc::new(AtomicU64::new(0));
+        let errored = Arc::new(AtomicBool::new(false));
 
         // Per-stream resampling/analysis state, owned by the audio callback.
         let cb_state = CallbackState {
             buffer: Arc::clone(&buffer),
+            blocks: Arc::clone(&blocks),
+            // A second of slack so the cutoff, not this cap, ends a full take.
+            max_samples: (max_seconds as usize + 1) * TARGET_SAMPLE_RATE as usize,
             on_level: Box::new(on_level),
             native_rate,
             native_channels,
@@ -222,11 +294,49 @@ impl Recorder {
             analyzer: waveform::WaveformAnalyzer::new(),
         };
 
-        let stream = build_stream(&device, &stream_config, sample_format, cb_state)?;
+        let stream = build_stream(
+            &device,
+            &stream_config,
+            sample_format,
+            cb_state,
+            Arc::clone(&errored),
+        )?;
         stream.play().context("starting cpal stream")?;
 
+        if fell_back {
+            tracing::warn!(device = %device_name, "saved microphone unavailable; using default");
+            on_warning(CaptureWarning::FellBack);
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let watch = WatchStop(Arc::clone(&stop));
+        std::thread::Builder::new()
+            .name("packetvoice-mic-watch".into())
+            .spawn(move || {
+                let mut stall = StallWatch::new();
+                loop {
+                    std::thread::sleep(WATCH_INTERVAL);
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if stall.observe(blocks.load(Ordering::Relaxed))
+                        || errored.load(Ordering::SeqCst)
+                    {
+                        tracing::warn!("microphone stopped delivering audio");
+                        on_warning(CaptureWarning::Stalled);
+                        break;
+                    }
+                }
+            })
+            .context("starting microphone watchdog")?;
+
         Ok(RecordingGuard {
-            session: Some(Session { stream, buffer }),
+            session: Some(Session {
+                stream,
+                buffer,
+                device_name,
+                _watch: watch,
+            }),
         })
     }
 }
@@ -261,6 +371,10 @@ fn select_device(host: &cpal::Host, device_index: Option<i64>) -> Result<cpal::D
 struct CallbackState {
     /// Full 16 kHz mono buffer (shared with the `Recorder`).
     buffer: Arc<Mutex<Vec<f32>>>,
+    /// Blocks delivered by the device, watched for stalls.
+    blocks: Arc<AtomicU64>,
+    /// Most samples `buffer` may hold.
+    max_samples: usize,
     /// User waveform callback.
     on_level: Box<dyn Fn([f32; NUM_BARS]) + Send + 'static>,
     /// Native input sample rate (Hz).
@@ -283,6 +397,8 @@ struct CallbackState {
 impl CallbackState {
     /// Process one interleaved native-format block of f32 samples.
     fn process(&mut self, data: &[f32]) {
+        self.blocks.fetch_add(1, Ordering::Relaxed);
+
         // 1) Downmix interleaved channels to mono (average), like `flatten()` on
         //    a mono stream; for multi-channel we average to avoid amplitude bias.
         let ch = self.native_channels.max(1) as usize;
@@ -302,7 +418,8 @@ impl CallbackState {
 
         // 3) Append to the full buffer.
         if let Ok(mut buf) = self.buffer.lock() {
-            buf.extend_from_slice(&resampled);
+            let room = self.max_samples.saturating_sub(buf.len());
+            buf.extend_from_slice(&resampled[..resampled.len().min(room)]);
         }
 
         // 4) Accumulate for waveform analysis; emit bars per full window.
@@ -385,43 +502,67 @@ fn build_stream(
     device: &cpal::Device,
     config: &StreamConfig,
     format: SampleFormat,
-    mut state: CallbackState,
+    state: CallbackState,
+    errored: Arc<AtomicBool>,
 ) -> Result<Stream> {
-    let err_fn = |err: cpal::StreamError| {
-        tracing::error!(error = %err, "audio stream error");
-    };
-
-    let stream = match format {
-        SampleFormat::F32 => device.build_input_stream(
-            config,
-            move |data: &[f32], _| state.process(data),
-            err_fn,
-            None,
-        ),
-        SampleFormat::I16 => device.build_input_stream(
-            config,
-            move |data: &[i16], _| {
-                let f: Vec<f32> = data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-                state.process(&f);
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U16 => device.build_input_stream(
-            config,
-            move |data: &[u16], _| {
-                let f: Vec<f32> = data
-                    .iter()
-                    .map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0)
-                    .collect();
-                state.process(&f);
-            },
-            err_fn,
-            None,
-        ),
-        other => return Err(anyhow!("unsupported input sample format: {other:?}")),
+    match format {
+        SampleFormat::I8 => typed_stream::<i8>(device, config, state, errored),
+        SampleFormat::I16 => typed_stream::<i16>(device, config, state, errored),
+        SampleFormat::I24 => typed_stream::<cpal::I24>(device, config, state, errored),
+        SampleFormat::I32 => typed_stream::<i32>(device, config, state, errored),
+        SampleFormat::I64 => typed_stream::<i64>(device, config, state, errored),
+        SampleFormat::U8 => typed_stream::<u8>(device, config, state, errored),
+        SampleFormat::U16 => typed_stream::<u16>(device, config, state, errored),
+        SampleFormat::U24 => typed_stream::<cpal::U24>(device, config, state, errored),
+        SampleFormat::U32 => typed_stream::<u32>(device, config, state, errored),
+        SampleFormat::U64 => typed_stream::<u64>(device, config, state, errored),
+        SampleFormat::F32 => typed_stream::<f32>(device, config, state, errored),
+        SampleFormat::F64 => typed_stream::<f64>(device, config, state, errored),
+        other => Err(anyhow!("unsupported input sample format: {other:?}")),
     }
-    .context("building cpal input stream")?;
+}
 
-    Ok(stream)
+fn typed_stream<T>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    mut state: CallbackState,
+    errored: Arc<AtomicBool>,
+) -> Result<Stream>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                let samples: Vec<f32> = data.iter().map(|&s| f32::from_sample(s)).collect();
+                state.process(&samples);
+            },
+            move |err: cpal::StreamError| {
+                tracing::error!(error = %err, "audio stream error");
+                errored.store(true, Ordering::SeqCst);
+            },
+            None,
+        )
+        .context("building cpal input stream")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stall_needs_two_quiet_seconds_and_resets_on_audio() {
+        let mut watch = StallWatch::new();
+        for _ in 0..STALL_TICKS - 1 {
+            assert!(!watch.observe(0));
+        }
+        // Audio arriving resets the count.
+        assert!(!watch.observe(1));
+        for _ in 0..STALL_TICKS - 1 {
+            assert!(!watch.observe(1));
+        }
+        assert!(watch.observe(1));
+    }
 }

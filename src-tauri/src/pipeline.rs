@@ -29,7 +29,12 @@
 //!   IDLE      --Start(mode)-->  RECORDING   (overlay shown, cpal capturing)
 //!   RECORDING --Stop(mode)-->   PROCESSING  (transcribe + mode transform + paste)
 //!   PROCESSING --(done)-->      IDLE
+//!   RECORDING | PROCESSING --Cancel--> IDLE   (Esc)
 //! ```
+//!
+//! The worker is busy while it transcribes, so Esc cannot wait in the queue:
+//! the listener thread sets a shared `cancel` flag that whisper polls and that
+//! the worker checks between stages.
 //!
 //! ## Robustness
 //!
@@ -39,7 +44,7 @@
 //! next push-to-talk still works (parity with `cli.py`'s per-callback
 //! try/except that logs to `vibetotext_crash.log` and continues).
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 
@@ -47,7 +52,8 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
-use crate::audio::recorder::Recorder;
+use crate::audio::devices::DeviceChoice;
+use crate::audio::recorder::{CaptureWarning, Recorder};
 use crate::config::AppConfig;
 use crate::db::Db;
 use crate::hotkey::{self, HotkeyEvent, Mode};
@@ -87,6 +93,10 @@ fn emit_pipeline_status(app: &tauri::AppHandle, phase: &str, mode: Option<Mode>)
     }
 }
 
+/// Recordings shorter than this (250 ms at 16 kHz) are a fumbled tap; whisper
+/// tends to answer them with an invented phrase.
+const MIN_TRANSCRIBABLE_SAMPLES: usize = 4_000;
+
 /// Greppy code-context snippet limit for plain Transcribe mode (matches
 /// `cli.py`'s `--context-limit` default of 5).
 const CONTEXT_LIMIT: usize = 5;
@@ -113,6 +123,13 @@ pub fn start(app: &tauri::AppHandle) -> Result<()> {
         .map(|state| Arc::clone(&state.pipeline_phase))
         .unwrap_or_else(|| Arc::new(AtomicU8::new(PIPELINE_PREPARING)));
     phase.store(PIPELINE_PREPARING, Ordering::Release);
+    hotkey::set_max_hold_secs(u64::from(
+        AppConfig::load()
+            .unwrap_or_default()
+            .max_recording_seconds(),
+    ));
+    // Set by Esc, cleared when the next recording is admitted.
+    let cancel = Arc::new(AtomicBool::new(false));
 
     // Resolve the history DB path once, up front, from managed state (falls back
     // to ~/.vibetotext/history.db if state isn't available for some reason).
@@ -129,10 +146,11 @@ pub fn start(app: &tauri::AppHandle) -> Result<()> {
     // Worker thread: sole owner of the recorder + transcriber, FIFO consumer.
     let worker_app = app.clone();
     let worker_phase = Arc::clone(&phase);
+    let worker_cancel = Arc::clone(&cancel);
     thread::Builder::new()
         .name("packetvoice-pipeline".into())
         .spawn(move || {
-            let mut worker = Worker::new(worker_app, db_path, worker_phase);
+            let mut worker = Worker::new(worker_app, db_path, worker_phase, worker_cancel);
             // Warm the model (download + load) BEFORE the event loop so the user's
             // first hotkey isn't gated on a multi-hundred-MB download + model-load
             // freeze mid-recording. Best-effort; lazy resolution still covers it.
@@ -157,14 +175,36 @@ pub fn start(app: &tauri::AppHandle) -> Result<()> {
     let admission_app = app.clone();
     let permission_ready = hotkey::spawn(move |evt| {
         let admitted = match evt {
-            HotkeyEvent::Start(_) => phase
-                .compare_exchange(
-                    PIPELINE_IDLE,
-                    PIPELINE_RECORDING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok(),
+            HotkeyEvent::Start(_) => {
+                let started = phase
+                    .compare_exchange(
+                        PIPELINE_IDLE,
+                        PIPELINE_RECORDING,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok();
+                if started {
+                    cancel.store(false, Ordering::SeqCst);
+                }
+                started
+            }
+            // A recording needs the worker to stop it; a transcription already
+            // running only needs the flag.
+            HotkeyEvent::Cancel => {
+                let was_recording = phase
+                    .compare_exchange(
+                        PIPELINE_RECORDING,
+                        PIPELINE_PROCESSING,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok();
+                if was_recording || phase.load(Ordering::Acquire) == PIPELINE_PROCESSING {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                was_recording
+            }
             HotkeyEvent::Stop(_) => phase
                 .compare_exchange(
                     PIPELINE_RECORDING,
@@ -220,6 +260,8 @@ struct Worker {
     /// During PROCESSING this is `None` (the recording has been stopped).
     active: Option<Active>,
     phase: Arc<AtomicU8>,
+    /// True once Esc has been pressed for the current utterance.
+    cancel: Arc<AtomicBool>,
 }
 
 /// The currently-active recording session metadata.
@@ -234,8 +276,14 @@ struct Active {
 }
 
 impl Worker {
-    fn new(app: tauri::AppHandle, db_path: std::path::PathBuf, phase: Arc<AtomicU8>) -> Self {
+    fn new(
+        app: tauri::AppHandle,
+        db_path: std::path::PathBuf,
+        phase: Arc<AtomicU8>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
         Self {
+            cancel,
             app,
             db_path,
             recording: None,
@@ -278,6 +326,16 @@ impl Worker {
                     self.active = None;
                     self.phase.store(PIPELINE_IDLE, Ordering::Release);
                 }
+                HotkeyEvent::Cancel => {
+                    // Nothing to drop if the Start itself failed.
+                    if let Some(guard) = self.recording.take() {
+                        drop(guard.into_buffer());
+                        self.active = None;
+                        self.abort_recording_ui();
+                        emit_pipeline_status(&self.app, "cancelled", None);
+                        self.phase.store(PIPELINE_IDLE, Ordering::Release);
+                    }
+                }
             }
         }
         tracing::info!("pipeline worker loop ended (channel closed)");
@@ -311,15 +369,31 @@ impl Worker {
         overlay::show(&self.app).context("showing overlay")?;
         emit_recording_state(&self.app, true, Some(mode));
 
+        let max_seconds = config.max_recording_seconds();
+        hotkey::set_max_hold_secs(u64::from(max_seconds));
+
         // The waveform callback runs on cpal's audio thread; it must not block.
         // It only forwards the 25 bars to the frontend overlay via an event.
         let app_for_levels = self.app.clone();
+        let app_for_warnings = self.app.clone();
+        let choice = DeviceChoice {
+            id: config.audio_device_id.clone(),
+            index: config.audio_device_index,
+            name: config.audio_device_name.clone(),
+        };
         let guard = Recorder::new()
             .start(
-                config.audio_device_index,
-                config.audio_device_name.as_deref(),
+                &choice,
+                max_seconds,
                 move |bars| {
                     events::emit_waveform_levels(&app_for_levels, bars);
+                },
+                move |warning| {
+                    let phase = match warning {
+                        CaptureWarning::FellBack => "mic_fallback",
+                        CaptureWarning::Stalled => "mic_stalled",
+                    };
+                    emit_pipeline_status(&app_for_warnings, phase, Some(mode));
                 },
             )
             .context("starting audio recorder")?;
@@ -364,8 +438,12 @@ impl Worker {
         overlay::hide(&self.app).context("hiding overlay")?;
         emit_recording_state(&self.app, false, None);
 
-        if samples.is_empty() {
-            tracing::info!("no audio captured; nothing to transcribe");
+        if self.was_cancelled(mode) {
+            return Ok(());
+        }
+        if samples.len() < MIN_TRANSCRIBABLE_SAMPLES {
+            tracing::info!(samples = samples.len(), "recording too short to transcribe");
+            emit_pipeline_status(&self.app, "too_short", Some(mode));
             return Ok(());
         }
 
@@ -381,17 +459,30 @@ impl Worker {
         // `transcribe` already strips whisper artifacts/noise markers, so `raw`
         // is the cleaned transcription.
         let raw = transcriber
-            .transcribe(&samples, &config.custom_dictionary)
+            .transcribe(
+                &samples,
+                &config.custom_dictionary,
+                config.language(),
+                Some(&self.cancel),
+            )
             .context("whisper transcription failed")?;
 
+        if self.was_cancelled(mode) {
+            return Ok(());
+        }
         if raw.trim().is_empty() {
             tracing::info!("no speech detected (empty transcription)");
+            emit_pipeline_status(&self.app, "no_speech", Some(mode));
             return Ok(());
         }
         tracing::info!(chars = raw.len(), ?mode, "transcribed utterance");
 
         // --- Mode branch -> final text --------------------------------------
         let final_text = self.apply_mode(mode, &raw, &config);
+        // Gemini and greppy can take a while; Esc during them still counts.
+        if self.was_cancelled(mode) {
+            return Ok(());
+        }
 
         // --- History write (with VADER sentiment, computed inside Db) --------
         emit_pipeline_status(&self.app, "saving", Some(mode));
@@ -411,6 +502,16 @@ impl Worker {
         emit_pipeline_status(&self.app, "done", Some(mode));
         tracing::info!(?mode, "utterance complete");
         Ok(())
+    }
+
+    /// Has Esc been pressed for this utterance? Reports it if so.
+    fn was_cancelled(&self, mode: Mode) -> bool {
+        let cancelled = self.cancel.load(Ordering::SeqCst);
+        if cancelled {
+            tracing::info!(?mode, "utterance cancelled");
+            emit_pipeline_status(&self.app, "cancelled", Some(mode));
+        }
+        cancelled
     }
 
     /// Apply the per-mode transform to the raw transcription, producing the final

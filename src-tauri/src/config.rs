@@ -31,6 +31,12 @@ use serde_json::Value;
 /// Default whisper model when the config does not specify one.
 pub const DEFAULT_WHISPER_MODEL: &str = "small";
 
+/// Default spoken language when the config does not specify one.
+pub const DEFAULT_LANGUAGE: &str = "en";
+
+/// Allowed range for the recording length limit, in seconds.
+pub const MAX_RECORDING_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 10..=1_800;
+
 /// Errors surfaced by config load/save.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -102,6 +108,14 @@ pub struct AppConfig {
     #[serde(default = "default_whisper_model")]
     pub whisper_model: String,
 
+    /// Whisper language code, or `"auto"` to detect it. `None` => English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+
+    /// Longest a recording may run before it stops itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_recording_seconds: Option<u32>,
+
     /// Overlay orb anchor. Either a preset string (`"bottom-center"`) or an
     /// object `{ "x": .., "y": .. }`; kept raw so both shapes round-trip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +137,24 @@ fn default_whisper_model() -> String {
 }
 
 impl AppConfig {
+    /// The language to transcribe in: a code whisper knows, or `"auto"`.
+    pub fn language(&self) -> &str {
+        match self.language.as_deref() {
+            Some(code) if is_supported_language(code) => code,
+            _ => DEFAULT_LANGUAGE,
+        }
+    }
+
+    /// The recording limit, kept within [`MAX_RECORDING_SECONDS_RANGE`].
+    pub fn max_recording_seconds(&self) -> u32 {
+        self.max_recording_seconds
+            .unwrap_or(crate::hotkey::DEFAULT_MAX_HOLD_SECS as u32)
+            .clamp(
+                *MAX_RECORDING_SECONDS_RANGE.start(),
+                *MAX_RECORDING_SECONDS_RANGE.end(),
+            )
+    }
+
     /// `~/.vibetotext/config.json`.
     pub fn path() -> Result<PathBuf, ConfigError> {
         Ok(Self::data_dir()?.join("config.json"))
@@ -367,6 +399,12 @@ impl AppConfig {
     }
 }
 
+/// `"auto"` or a language code/name whisper.cpp recognises.
+pub fn is_supported_language(code: &str) -> bool {
+    // `get_lang_id` panics on an interior NUL, so reject that first.
+    code == "auto" || (!code.contains('\0') && whisper_rs::get_lang_id(code).is_some())
+}
+
 fn is_dotenv_assignment(line: &str, expected_key: &str) -> bool {
     let line = line
         .trim()
@@ -452,6 +490,26 @@ mod tests {
 
     fn env_guard() -> MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn language_and_limit_fall_back_to_safe_values() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.language(), "en");
+        assert_eq!(cfg.max_recording_seconds(), 60);
+
+        cfg.language = Some("auto".into());
+        cfg.max_recording_seconds = Some(5);
+        assert_eq!(cfg.language(), "auto");
+        assert_eq!(cfg.max_recording_seconds(), 10);
+
+        cfg.language = Some("fr".into());
+        cfg.max_recording_seconds = Some(99_999);
+        assert_eq!(cfg.language(), "fr");
+        assert_eq!(cfg.max_recording_seconds(), 1_800);
+
+        cfg.language = Some("not-a-language".into());
+        assert_eq!(cfg.language(), "en");
     }
 
     fn tmp_path(name: &str) -> PathBuf {

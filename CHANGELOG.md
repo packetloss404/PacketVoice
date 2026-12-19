@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+- **Cancel with Esc**, during a recording or while it transcribes.
+- **Language choice** (English stays the default) and an adjustable recording limit.
+- **Microphone test**, a warning when the selected microphone is missing or stops sending audio, and a "System default" choice.
+- **Model manager** (download with progress, delete), history search and single-entry delete.
+- Recordings under a quarter of a second are skipped, and more of whisper's silence noise is filtered out.
+
+### Fixed
+- The history list no longer stays on screen behind the Settings, Microphone, Dictionary and Analytics tabs.
+- The microphone is remembered by its system ID, so reordering devices no longer picks the wrong one.
+- Clearing history now removes the text from the database file as well.
+
 ### Changed
 - **Renamed VibeToText to PacketVoice** — product name, window and tray text, crate and binary (`packetvoice`), log file (`packetvoice.log`) and installer names.
 - The `local-api` token variable is now `PACKETVOICE_LOCAL_API_TOKEN` (was `VIBETOTEXT_LOCAL_API_TOKEN`).

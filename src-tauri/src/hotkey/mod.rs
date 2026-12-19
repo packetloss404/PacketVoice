@@ -37,7 +37,7 @@
 pub mod permissions;
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -91,6 +91,8 @@ pub enum Mode {
 pub enum HotkeyEvent {
     Start(Mode),
     Stop(Mode),
+    /// Esc: throw away the current recording or transcription.
+    Cancel,
 }
 
 /// The non-printing modifiers we track, with left/right variants normalized to a
@@ -112,8 +114,16 @@ pub enum PrintingKey {
     P,
 }
 
-/// 60-second auto-cutoff: a held chord is force-stopped after this long.
-pub const AUTO_CUTOFF: Duration = Duration::from_secs(60);
+/// A held chord is force-stopped after this many seconds unless the user picks
+/// a different limit.
+pub const DEFAULT_MAX_HOLD_SECS: u64 = 60;
+
+static MAX_HOLD_SECS: AtomicU64 = AtomicU64::new(DEFAULT_MAX_HOLD_SECS);
+
+/// Apply the user's recording limit; takes effect immediately.
+pub fn set_max_hold_secs(secs: u64) {
+    MAX_HOLD_SECS.store(secs, Ordering::SeqCst);
+}
 
 /// Pure chord resolver: given the currently-held modifiers and the
 /// chord-relevant printing key that is down (if any), return the [`Mode`] that
@@ -281,13 +291,13 @@ impl StateMachine {
         out
     }
 
-    /// Enforce the 60s auto-cutoff. Returns a STOP if the active chord has been
-    /// held past [`AUTO_CUTOFF`]. The chord stays "held" in key state, so it
+    /// Enforce the auto-cutoff. Returns a STOP if the active chord has been
+    /// held past the configured limit. The chord stays "held" in key state, so it
     /// will NOT immediately re-START: a fresh START requires releasing and
     /// re-pressing (matching the spike's behavior).
     pub fn tick(&mut self) -> Option<HotkeyEvent> {
         if let Some(a) = &self.active {
-            if a.started.elapsed() >= AUTO_CUTOFF {
+            if a.started.elapsed() >= Duration::from_secs(MAX_HOLD_SECS.load(Ordering::SeqCst)) {
                 let mode = a.mode;
                 self.active = None;
                 return Some(HotkeyEvent::Stop(mode));
@@ -384,6 +394,7 @@ mod rdev_impl {
                             Vec::new()
                         } else {
                             match event.event_type {
+                                EventType::KeyPress(Key::Escape) => vec![HotkeyEvent::Cancel],
                                 EventType::KeyPress(key) => {
                                     if let Some(m) = modifier_of(key) {
                                         sm.on_modifier_change(m, true)
@@ -527,7 +538,9 @@ mod keytap_impl {
                     _ => continue,
                 };
                 let down = matches!(event.kind, EventKind::KeyDown(_));
-                let events = if let Some(m) = modifier_of(key) {
+                let events = if key == Key::Escape && down {
+                    vec![HotkeyEvent::Cancel]
+                } else if let Some(m) = modifier_of(key) {
                     sm.on_modifier_change(m, down)
                 } else if let Some(p) = printing_of(key) {
                     sm.on_printing_key(p, down)

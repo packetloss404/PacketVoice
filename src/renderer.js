@@ -43,6 +43,13 @@ let currentMode = 'all';
 // loadHistory() and on every 'history-updated' event.
 let cachedEntries = [];
 let pipelineBannerTimer = null;
+// Text typed into the history search box.
+let searchQuery = '';
+// A microphone problem reported during the current recording. It is repeated on
+// the final status, which would otherwise hide it a moment later.
+let captureWarning = '';
+// Model name -> percent, for downloads started from this window.
+const modelDownloads = {};
 
 const PIPELINE_MESSAGES = {
   preparing_model: 'Preparing the local Whisper model… first launch may take a few minutes.',
@@ -50,7 +57,7 @@ const PIPELINE_MESSAGES = {
   model_unavailable: 'The Whisper model could not be prepared. Check your network and the PacketVoice log; the next recording will retry.',
   not_ready: 'The local Whisper model is still preparing. Try again when PacketVoice is ready.',
   busy: 'PacketVoice is still processing the previous recording.',
-  transcribing: 'Transcribing locally…',
+  transcribing: 'Transcribing locally… press Esc to cancel.',
   searching_context: 'Searching the configured codebase for context…',
   cleaning_up: 'Cleaning up the transcription with Gemini…',
   generating_plan: 'Generating an implementation plan with Gemini…',
@@ -60,6 +67,11 @@ const PIPELINE_MESSAGES = {
   done: 'Transcription pasted.',
   failed: 'Transcription failed. Check the PacketVoice log for details.',
   permission_needed: 'PacketVoice needs an operating-system permission before hotkeys can work.',
+  cancelled: 'Cancelled. Nothing was pasted or saved.',
+  too_short: 'That recording was too short to transcribe.',
+  no_speech: 'No speech was detected.',
+  mic_fallback: 'Your selected microphone is unavailable, so the system default is recording.',
+  mic_stalled: 'The microphone stopped sending audio. What was captured will still be transcribed.',
 };
 
 function showPipelineStatus(phase, mode) {
@@ -72,16 +84,21 @@ function showPipelineStatus(phase, mode) {
     pipelineBannerTimer = null;
   }
 
-  const text = PIPELINE_MESSAGES[phase] || phase.replaceAll('_', ' ');
+  const isMicWarning = phase === 'mic_fallback' || phase === 'mic_stalled';
+  if (isMicWarning) captureWarning = PIPELINE_MESSAGES[phase];
+  const isOutcome = ['done', 'cancelled', 'too_short', 'no_speech', 'failed'].includes(phase);
+
+  let text = PIPELINE_MESSAGES[phase] || phase.replaceAll('_', ' ');
+  if (isOutcome && captureWarning) text += ` ${captureWarning}`;
   const modeSuffix = mode && ['transcribing', 'cleaning_up', 'generating_plan'].includes(phase)
     ? ` (${mode})`
     : '';
   message.textContent = text + modeSuffix;
-  banner.classList.toggle('error', ['failed', 'not_ready', 'busy', 'permission_needed', 'model_unavailable'].includes(phase));
+  banner.classList.toggle('error', isMicWarning || ['failed', 'not_ready', 'busy', 'permission_needed', 'model_unavailable'].includes(phase));
   banner.classList.toggle('success', ['ready', 'done'].includes(phase));
   banner.hidden = false;
 
-  if (['ready', 'done'].includes(phase)) {
+  if (['ready', 'done', 'cancelled'].includes(phase) && !captureWarning) {
     pipelineBannerTimer = setTimeout(() => {
       banner.hidden = true;
     }, 2500);
@@ -184,17 +201,17 @@ function updateHeaderStats(mode) {
   document.getElementById('time-saved').textContent = timeSavedMinutes.toFixed(1);
 }
 
-async function render(forceRender = false) {
+async function render(forceRender = false, useCache = false) {
   // Skip render when in special tabs - they handle their own views
   const settingsTabs = ['analytics', 'microphone', 'dictionary', 'settings'];
   if (settingsTabs.includes(currentMode)) {
     return;
   }
 
-  const allEntries = await loadHistory();
+  const allEntries = useCache ? cachedEntries : await loadHistory();
 
   // Create a hash to check if data changed
-  const dataHash = JSON.stringify(allEntries) + currentMode;
+  const dataHash = JSON.stringify(allEntries) + currentMode + searchQuery;
   if (!forceRender && dataHash === lastDataHash) {
     // Only update timestamps if data hasn't changed
     updateTimestamps();
@@ -205,10 +222,14 @@ async function render(forceRender = false) {
   // Sort by timestamp, newest first
   allEntries.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
-  // Filter entries based on current mode
-  const entries = currentMode === 'all'
+  // Filter entries based on current mode, then by the search box
+  const inMode = currentMode === 'all'
     ? allEntries
     : allEntries.filter(e => (e.mode || 'transcribe') === currentMode);
+  const needle = searchQuery.trim().toLowerCase();
+  const entries = needle
+    ? inMode.filter(e => e.text.toLowerCase().includes(needle))
+    : inMode;
 
   // Update header stats
   updateHeaderStats(currentMode);
@@ -218,7 +239,13 @@ async function render(forceRender = false) {
   const entriesContainer = document.getElementById('entries');
   const commonWordsSection = document.getElementById('common-words-section');
 
+  document.getElementById('entry-search').hidden = inMode.length === 0;
+
   if (entries.length === 0) {
+    document.getElementById('empty-title').textContent = needle
+      ? 'No matching transcriptions'
+      : 'No transcriptions yet';
+    document.getElementById('empty-hint').hidden = Boolean(needle);
     emptyState.style.display = 'flex';
     entriesContainer.style.display = 'none';
     commonWordsSection.style.display = 'none';
@@ -230,7 +257,7 @@ async function render(forceRender = false) {
   commonWordsSection.style.display = 'block';
 
   // Render common words
-  const commonWords = getCommonWords(entries);
+  const commonWords = getCommonWords(inMode);
   const commonWordsContainer = document.getElementById('common-words');
   commonWordsContainer.innerHTML = commonWords
     .map(([word, count]) => `<span class="word-chip">${escapeHtml(word)}<span class="count">${count}</span></span>`)
@@ -254,12 +281,26 @@ async function render(forceRender = false) {
         <div class="entry-header">
           <span class="entry-time">${timeStr}</span>
           <span class="entry-mode ${escapeHtml(mode)}">${escapeHtml(mode)}</span>
+          <button class="entry-delete" data-id="${Number(entry.id)}" aria-label="Delete this transcription" title="Delete">&times;</button>
         </div>
         <div class="entry-text">${escapeHtml(entry.text)}</div>
         <div class="entry-stats">${statsStr}</div>
       </div>
     `;
   }).join('');
+}
+
+async function deleteEntry(id) {
+  if (!window.confirm('Delete this transcription? This cannot be undone.')) return;
+  try {
+    // The history-updated event re-renders the list.
+    await vtt.deleteEntry(id);
+  } catch (err) {
+    const banner = document.getElementById('pipeline-banner');
+    document.getElementById('pipeline-message').textContent = `Could not delete: ${err}`;
+    banner.classList.add('error');
+    banner.hidden = false;
+  }
 }
 
 function updateTimestamps() {
@@ -305,44 +346,41 @@ async function loadAudioDevices() {
     micSelect.innerHTML = '';
 
     if (audioInputs.length === 0) {
-      // Empty until Phase 2 (cpal not wired yet) — degrade gracefully.
       micSelect.innerHTML = '<option value="">No microphones found</option>';
       if (savedDeviceName) {
-        micStatus.textContent = `Currently using: ${savedDeviceName}`;
+        micStatus.textContent = `Saved microphone: ${savedDeviceName} (not connected)`;
       }
       return;
     }
 
-    audioInputs.forEach((device, index) => {
-      // Device shape from cpal: { id, name, index } (tolerate web-style { deviceId, label }).
-      const deviceId = device.id != null ? device.id : device.deviceId;
-      const deviceName = device.name || device.label;
-      const deviceIndex = device.index != null ? device.index : index;
+    const systemDefault = document.createElement('option');
+    systemDefault.value = 'default';
+    systemDefault.textContent = 'System default';
+    micSelect.appendChild(systemDefault);
 
+    // Same order the recorder uses: stable id, then name, then index.
+    const wantsDefault = !savedDeviceName || savedDeviceName === 'System default';
+    const match = audioInputs.find(d => savedDeviceId != null && d.id === savedDeviceId)
+      || audioInputs.find(d => !wantsDefault && d.name === savedDeviceName && d.index === savedDeviceIndex)
+      || audioInputs.find(d => !wantsDefault && d.name === savedDeviceName)
+      || audioInputs.find(d => !savedDeviceName && d.index === savedDeviceIndex);
+
+    audioInputs.forEach((device) => {
       const option = document.createElement('option');
-      // Native cpal devices do not expose a stable web-style device id. Use the
-      // enumeration index as the selectable value so index 0 is still truthy
-      // ("0") and the change handler can persist the selection.
-      option.value = deviceId != null ? String(deviceId) : String(deviceIndex);
-      option.textContent = deviceName || `Microphone ${index + 1}`;
-      option.dataset.index = deviceIndex;
-      option.dataset.deviceId = deviceId != null ? String(deviceId) : '';
-
-      // Try to match by device index first, then ID, then name.
-      if (savedDeviceIndex != null && deviceIndex === savedDeviceIndex) {
-        option.selected = true;
-      } else if (savedDeviceId != null && deviceId === savedDeviceId) {
-        option.selected = true;
-      } else if (savedDeviceName && deviceName === savedDeviceName) {
-        option.selected = true;
-      }
-
+      option.value = String(device.index);
+      option.textContent = device.name || `Microphone ${device.index + 1}`;
+      option.dataset.index = device.index;
+      option.dataset.deviceId = device.id || '';
+      option.selected = device === match;
       micSelect.appendChild(option);
     });
 
-    // Show current selection status
-    if (savedDeviceName) {
-      micStatus.textContent = `Currently using: ${savedDeviceName}`;
+    if (match) {
+      micStatus.textContent = `Currently using: ${match.name}`;
+    } else if (!wantsDefault) {
+      micStatus.textContent = `${savedDeviceName} is not connected, so the system default will be used.`;
+    } else {
+      micStatus.textContent = 'Currently using the system default microphone.';
     }
 
   } catch (err) {
@@ -351,22 +389,53 @@ async function loadAudioDevices() {
   }
 }
 
-async function handleMicChange(event) {
-  const select = event.target;
-  const selectedOption = select.options[select.selectedIndex];
-  const micStatus = document.getElementById('mic-status');
+// The dropdown's current choice, in the shape the backend takes.
+function selectedMic() {
+  const select = document.getElementById('mic-select');
+  const option = select.options[select.selectedIndex];
+  if (!option || option.value === 'default' || option.value === '') {
+    return { index: null, name: null, id: null };
+  }
+  return {
+    index: parseInt(option.dataset.index, 10),
+    name: option.textContent,
+    id: option.dataset.deviceId || null,
+  };
+}
 
-  if (selectedOption && selectedOption.value) {
-    const deviceIndex = parseInt(selectedOption.dataset.index, 10);
-    const deviceId = selectedOption.dataset.deviceId || null;
-    try {
-      await vtt.setAudioDevice(deviceIndex, selectedOption.textContent, deviceId);
-      // Single process now: settings hot-apply, no restart required.
-      micStatus.textContent = `Saved: ${selectedOption.textContent}`;
-    } catch (err) {
-      micStatus.textContent = `Could not save microphone: ${err}`;
-      await loadAudioDevices();
-    }
+async function handleMicChange() {
+  const micStatus = document.getElementById('mic-status');
+  const mic = selectedMic();
+  document.getElementById('mic-test-result').textContent = '';
+  try {
+    await vtt.setAudioDevice(mic.index, mic.name, mic.id);
+    // Single process now: settings hot-apply, no restart required.
+    micStatus.textContent = `Saved: ${mic.name || 'System default'}`;
+  } catch (err) {
+    micStatus.textContent = `Could not save microphone: ${err}`;
+    await loadAudioDevices();
+  }
+}
+
+async function testMicrophone() {
+  const button = document.getElementById('mic-test');
+  const result = document.getElementById('mic-test-result');
+  const level = document.getElementById('mic-level');
+  const mic = selectedMic();
+  button.disabled = true;
+  level.hidden = true;
+  result.textContent = 'Listening for a moment… say something.';
+  try {
+    const test = await vtt.testAudioDevice(mic.index, mic.name, mic.id);
+    level.value = test.peak;
+    level.hidden = false;
+    result.textContent = test.warning
+      ? `${test.device_name}: ${test.warning}`
+      : `${test.device_name} is picking up sound.`;
+  } catch (err) {
+    result.textContent = String(err);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -469,6 +538,15 @@ async function renderSettings() {
 
   // Set model dropdown
   document.getElementById('model-select').value = model;
+  await renderModelList();
+
+  const language = config.language || 'en';
+  const languageSelect = document.getElementById('language-select');
+  if (![...languageSelect.options].some(o => o.value === language)) {
+    languageSelect.add(new Option(language, language));
+  }
+  languageSelect.value = language;
+  document.getElementById('max-seconds').value = config.max_recording_seconds || 60;
   document.getElementById('codebase-path').value = config.codebase_path || '';
   await refreshGeminiStatus();
   await refreshCodebasePathStatus();
@@ -546,6 +624,95 @@ async function saveWhisperModel(model) {
   }
   // Model hot-reloads in the single process — no restart needed.
   showSettingsStatus('model-status', `Model set to ${model}`);
+  await renderModelList();
+}
+
+function formatSize(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+}
+
+async function renderModelList() {
+  const list = document.getElementById('model-list');
+  const selected = document.getElementById('model-select').value;
+  let models;
+  try {
+    models = await vtt.listModels();
+  } catch (err) {
+    list.textContent = `Could not list models: ${err}`;
+    return;
+  }
+
+  list.innerHTML = models.map(model => {
+    const percent = modelDownloads[model.name];
+    let state = model.installed ? 'Downloaded' : 'Not downloaded';
+    let action = '';
+    if (percent !== undefined) {
+      state = `Downloading ${percent}%`;
+    } else if (model.installed && model.name === selected) {
+      state = 'In use';
+    } else if (model.installed) {
+      action = `<button class="settings-secondary-btn" data-action="delete" data-model="${escapeHtml(model.name)}" aria-label="Delete ${escapeHtml(model.name)}">Delete</button>`;
+    } else {
+      action = `<button class="settings-secondary-btn" data-action="download" data-model="${escapeHtml(model.name)}" aria-label="Download ${escapeHtml(model.name)}">Download</button>`;
+    }
+    return `
+      <li class="model-row">
+        <span class="model-name">${escapeHtml(model.name)}</span>
+        <span class="model-size">${formatSize(model.size_bytes)}</span>
+        <span class="model-state" data-state="${escapeHtml(model.name)}">${state}</span>
+        <span class="model-action">${action}</span>
+      </li>`;
+  }).join('');
+}
+
+async function handleModelAction(event) {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const { action, model } = button.dataset;
+
+  if (action === 'delete') {
+    if (!window.confirm(`Delete the ${model} model? You can download it again later.`)) return;
+    try {
+      await vtt.deleteModel(model);
+      showSettingsStatus('model-status', `Deleted ${model}`);
+    } catch (err) {
+      showSettingsStatus('model-status', String(err));
+    }
+  } else {
+    modelDownloads[model] = 0;
+    await renderModelList();
+    try {
+      await vtt.downloadModel(model);
+      showSettingsStatus('model-status', `Downloaded ${model}`);
+    } catch (err) {
+      showSettingsStatus('model-status', `Download failed: ${err}`);
+    }
+    delete modelDownloads[model];
+  }
+  await renderModelList();
+}
+
+async function saveLanguage(language) {
+  try {
+    await vtt.setLanguage(language);
+    showSettingsStatus('recording-status', 'Language saved');
+  } catch (err) {
+    showSettingsStatus('recording-status', String(err));
+  }
+}
+
+async function saveMaxSeconds() {
+  const seconds = parseInt(document.getElementById('max-seconds').value, 10);
+  if (!Number.isInteger(seconds) || seconds < 10 || seconds > 1800) {
+    showSettingsStatus('recording-status', 'Enter a number of seconds from 10 to 1800');
+    return;
+  }
+  try {
+    await vtt.setMaxRecordingSeconds(seconds);
+    showSettingsStatus('recording-status', `Recordings now stop after ${seconds} seconds`);
+  } catch (err) {
+    showSettingsStatus('recording-status', String(err));
+  }
 }
 
 async function saveCodebasePath() {
@@ -637,6 +804,7 @@ async function activateMainTab(tab) {
   microphonePanel.hidden = true;
   dictionaryPanel.hidden = true;
   settingsPanel.hidden = true;
+  entriesPanel.hidden = true;
 
   if (currentMode === 'analytics') {
     analyticsPanel.hidden = false;
@@ -688,6 +856,17 @@ setupTablist({
 
 // Set up mic dropdown change handler
 document.getElementById('mic-select').addEventListener('change', handleMicChange);
+document.getElementById('mic-test').addEventListener('click', testMicrophone);
+
+// History search and per-entry delete
+document.getElementById('entry-search').addEventListener('input', (e) => {
+  searchQuery = e.target.value;
+  render(true, true);
+});
+document.getElementById('entries').addEventListener('click', (e) => {
+  const button = e.target.closest('.entry-delete');
+  if (button) deleteEntry(Number(button.dataset.id));
+});
 
 // Set up dictionary handlers
 document.getElementById('dict-add-btn').addEventListener('click', addDictionaryWord);
@@ -705,6 +884,11 @@ document.getElementById('orb-custom-save').addEventListener('click', saveOrbCust
 document.getElementById('model-select').addEventListener('change', (e) => {
   saveWhisperModel(e.target.value);
 });
+document.getElementById('model-list').addEventListener('click', handleModelAction);
+document.getElementById('language-select').addEventListener('change', (e) => {
+  saveLanguage(e.target.value);
+});
+document.getElementById('max-seconds-save').addEventListener('click', saveMaxSeconds);
 document.getElementById('codebase-save').addEventListener('click', saveCodebasePath);
 document.getElementById('gemini-save').addEventListener('click', saveGeminiKey);
 document.getElementById('gemini-clear').addEventListener('click', clearGeminiKey);
@@ -749,10 +933,20 @@ if (typeof vtt.onPipelineStatus === 'function') {
 if (typeof vtt.onRecordingState === 'function') {
   vtt.onRecordingState(payload => {
     if (payload && payload.recording) {
+      captureWarning = '';
       showPipelineStatus('recording', payload.mode);
       const message = document.getElementById('pipeline-message');
-      if (message) message.textContent = `Recording (${payload.mode || 'transcribe'})… release the hotkey to finish.`;
+      if (message) message.textContent = `Recording (${payload.mode || 'transcribe'})… release the keys to finish.`;
     }
+  });
+}
+
+if (typeof vtt.onModelProgress === 'function') {
+  vtt.onModelProgress(payload => {
+    if (!payload || modelDownloads[payload.model] === undefined) return;
+    modelDownloads[payload.model] = payload.percent;
+    const state = document.querySelector(`[data-state="${CSS.escape(payload.model)}"]`);
+    if (state) state.textContent = `Downloading ${payload.percent}%`;
   });
 }
 

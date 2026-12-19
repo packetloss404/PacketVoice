@@ -28,6 +28,10 @@ differently:
 | `Cmd/Meta+Alt+Shift` | **Greppy** | Semantic code search injected as context |
 | `Ctrl+Alt` | **History** | Open the History & Analytics window |
 
+Press **Esc** while a recording is transcribing to throw it away; nothing is
+pasted or saved. Let go of the chord first, because Windows claims combinations
+such as `Ctrl+Shift+Esc` for itself.
+
 ## Features
 
 - **Local transcription** via `whisper-rs` (bundled whisper.cpp), with a
@@ -37,7 +41,12 @@ differently:
 - **Semantic code search** via the external [`greppy`](https://crates.io) CLI
   (optional; degrades gracefully when absent).
 - **Auto-paste** at the cursor with a clipboard fallback.
-- **Floating waveform overlay** while recording.
+- **Floating waveform overlay** while recording, which warns if the microphone
+  drops out.
+- **Microphone picker** that follows a device when the list reorders, with a
+  quick level test.
+- **Model manager** to download or delete models, and a searchable history with
+  per-entry delete.
 - **Analytics dashboard** (D3): streaks, WPM, activity heatmap, vocabulary,
   sentiment (VADER), filler words, and more.
 - One shared SQLite history at `~/.vibetotext/history.db`.
@@ -71,7 +80,9 @@ CPU-only by default. GPU backends are opt-in: `cargo tauri build --features meta
 
 ## Configuration
 
-- `~/.vibetotext/config.json` — audio device, whisper model, custom dictionary,
+- `~/.vibetotext/config.json` — audio device, whisper model, spoken language
+  (English by default, or auto-detect), recording limit (60 s by default, 10 s to
+  30 min), custom dictionary,
   codebase path (for greppy), overlay position.
 - Gemini key resolution: `GEMINI_API_KEY` / `GOOGLE_API_KEY` env →
   `~/.vibetotext/.env` → legacy `config.json`. The Settings UI writes the

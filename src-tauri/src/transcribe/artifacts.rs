@@ -20,7 +20,14 @@ const ARTIFACT_TOKENS: &[&str] = &[
     "applause",
     "inaudible",
     "no_speech",
+    "no speech detected",
+    "noise",
 ];
+
+/// Tokens whisper also writes in parentheses. `(end)` and `(noise)` are left
+/// alone because people do dictate those.
+const PAREN_ARTIFACT_TOKENS: &[&str] =
+    &["blank_audio", "silence", "music", "inaudible", "no_speech"];
 
 /// Remove bracketed Whisper artifacts and collapse the resulting whitespace.
 ///
@@ -35,10 +42,15 @@ pub fn filter(text: &str) -> String {
     let mut i = 0;
 
     while i < text.len() {
-        if bytes[i] == b'[' {
-            if let Some(close) = text[i + 1..].find(']') {
+        let group = match bytes[i] {
+            b'[' => Some((']', ARTIFACT_TOKENS)),
+            b'(' => Some((')', PAREN_ARTIFACT_TOKENS)),
+            _ => None,
+        };
+        if let Some((closer, tokens)) = group {
+            if let Some(close) = text[i + 1..].find(closer) {
                 let inner = &text[i + 1..i + 1 + close];
-                if is_artifact(inner) {
+                if is_artifact(inner, tokens) {
                     // Skip the entire bracketed token.
                     i += 1 + close + 1;
                     continue;
@@ -51,23 +63,54 @@ pub fn filter(text: &str) -> String {
         i += ch.len_utf8();
     }
 
-    collapse_whitespace(&out)
+    let cleaned = collapse_whitespace(&out);
+    if is_numeric_hallucination(&cleaned) {
+        tracing::warn!("discarding numeric noise (likely silence)");
+        return String::new();
+    }
+    cleaned
+}
+
+/// Is this the long run of numbers whisper tends to invent over silence?
+///
+/// Short text is always kept, so dictating `192.168.1.1` works, and a single
+/// real word is enough to keep a longer transcript.
+fn is_numeric_hallucination(text: &str) -> bool {
+    const MIN_CHARS: usize = 24;
+
+    let total = text.chars().count();
+    if total < MIN_CHARS {
+        return false;
+    }
+    let has_word = text.split_whitespace().any(|token| {
+        token
+            .chars()
+            .zip(token.chars().skip(1))
+            .any(|(a, b)| a.is_alphabetic() && b.is_alphabetic())
+    });
+    if has_word {
+        return false;
+    }
+    let numeric = text
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+        .count();
+    numeric as f64 / total as f64 > 0.6
 }
 
 /// Is the inner text of a `[...]` group one of the known artifact tokens?
 ///
 /// Comparison is case-insensitive and ignores spaces/underscores so that both
 /// `[BLANK_AUDIO]` and `[blank audio]` are recognized.
-fn is_artifact(inner: &str) -> bool {
-    let normalized: String = inner
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '_')
-        .flat_map(|c| c.to_lowercase())
-        .collect();
-
-    ARTIFACT_TOKENS
-        .iter()
-        .any(|tok| normalized == tok.replace('_', ""))
+fn is_artifact(inner: &str, tokens: &[&str]) -> bool {
+    let squash = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && *c != '_')
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    };
+    let normalized = squash(inner);
+    tokens.iter().any(|tok| normalized == squash(tok))
 }
 
 /// Collapse runs of whitespace into single spaces and trim the ends, matching
@@ -124,6 +167,24 @@ mod tests {
     fn leaves_non_artifact_brackets_intact() {
         assert_eq!(filter("see [1] for details"), "see [1] for details");
         assert_eq!(filter("array[0] = x"), "array[0] = x");
+    }
+
+    #[test]
+    fn drops_parenthesized_sound_labels_only() {
+        assert_eq!(filter("(silence) hello (Music)"), "hello");
+        assert_eq!(filter("(blank audio)"), "");
+        assert_eq!(
+            filter("see (end) of file (noise)"),
+            "see (end) of file (noise)"
+        );
+    }
+
+    #[test]
+    fn drops_long_numeric_noise_but_keeps_dictated_numbers() {
+        assert_eq!(filter("-1.0e-5 -2.3e-6 -4.1e-7 -8.8e-9"), "");
+        assert_eq!(filter("192.168.1.1"), "192.168.1.1");
+        let ports = "port 8080 3000 5432 1234 9999";
+        assert_eq!(filter(ports), ports);
     }
 
     #[test]

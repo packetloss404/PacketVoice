@@ -171,10 +171,21 @@ impl Db {
         stats::get_statistics(&conn, mode)
     }
 
+    /// Delete one entry. Returns false if it was already gone.
+    pub fn delete_entry(&self, id: i64) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        entries::delete_entry(&conn, id)
+    }
+
     /// Delete all history (port of `clear`).
     pub fn clear(&self) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute("DELETE FROM entries", [])?;
+        // Without this the deleted text stays readable in the file's free
+        // pages. The rows are already gone, so a failure is only logged.
+        if let Err(e) = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") {
+            tracing::warn!(error = %e, "history cleared but could not compact the database");
+        }
         Ok(())
     }
 }
@@ -601,5 +612,23 @@ mod tests {
             .unwrap_or_default();
         name.push(".pre-tauri.bak");
         path.with_file_name(name)
+    }
+
+    #[test]
+    fn delete_entry_removes_only_that_row() {
+        let path = temp_db_path("delete_entry");
+        let db = Db::open_with_scorer(&path, stub_scorer).unwrap();
+        let first = db
+            .add_entry("one", "transcribe", "2026-01-01T00:00:00Z", None)
+            .unwrap();
+        db.add_entry("two", "transcribe", "2026-01-02T00:00:00Z", None)
+            .unwrap();
+
+        assert!(db.delete_entry(first).unwrap());
+        assert!(!db.delete_entry(first).unwrap());
+        let left = db.get_entries(None, None).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].text, "two");
+        let _ = std::fs::remove_file(path);
     }
 }
