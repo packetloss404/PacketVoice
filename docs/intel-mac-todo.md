@@ -32,8 +32,8 @@ users.
 Until this is resolved, Intel Mac users can build locally:
 
 ```sh
-git clone https://github.com/packetloss404/vibetotext
-cd vibetotext
+git clone https://github.com/packetloss404/PacketVoice
+cd PacketVoice
 git checkout v2.0.0
 cargo install tauri-cli --version '^2.0'
 cd src-tauri
