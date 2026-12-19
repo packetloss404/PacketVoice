@@ -8,7 +8,6 @@ _Open after the rename from VibeToText and the port of PacketBench's recording f
 - **Verify on macOS and Linux** — the new recording features have only been run on Windows.
 - **Verify the installers** — in particular that the new `.msi` replaces an installed VibeToText.
 - **Verify hotkeys in use** — a custom chord, that shortcuts like `Ctrl+Shift+T` paste nothing, and that History opens on release.
-- **Missing codebase folder** — if the configured folder is gone, Cleanup and Plan return raw text although neither needs it (`pipeline.rs`, `apply_mode`).
 
 ### Later
 - **Speed** — builds use only the CPU by default. Measure that first, then try the GPU features.

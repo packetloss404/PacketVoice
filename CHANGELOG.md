@@ -14,6 +14,7 @@
 ### Fixed
 - The recording overlay no longer appears at startup, before anything is being recorded.
 - Ordinary shortcuts such as `Ctrl+Shift+T` no longer dictate: another key or a click just after the hotkey drops the recording, and History opens only on a clean release.
+- Cleanup and Plan still work when the configured codebase folder is missing, and the warning about it stays on screen.
 - Showing the overlay cannot take focus from the app you are dictating into.
 - The local API's audio decoding passes lint on newer Rust releases.
 - The history list no longer stays on screen behind the Settings, Microphone, Dictionary and Analytics tabs.

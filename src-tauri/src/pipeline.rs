@@ -540,18 +540,15 @@ impl Worker {
     /// text to paste. Every fallible branch degrades to `raw` on error/missing
     /// config (parity with `cli.py`'s "failed, using original").
     fn apply_mode(&self, mode: Mode, raw: &str, config: &AppConfig) -> String {
-        // Pre-check: if a codebase path is configured but the directory is gone
-        // (or unreadable), surface a clear warning and degrade to raw text
-        // instead of letting greppy fail with a less helpful error.
-        if let Some(p) = config.codebase_path.as_deref() {
-            if !std::path::Path::new(p).is_dir() {
-                tracing::warn!(
-                    path = p,
-                    "configured codebase_path does not exist; falling back to raw text"
-                );
-                emit_pipeline_status(&self.app, "codebase_path_missing", Some(mode));
-                return raw.to_string();
-            }
+        // Say so plainly if the folder these modes search has gone, instead of
+        // letting greppy fail with a less helpful error.
+        if let Some(path) = missing_codebase(mode, config.codebase_path.as_deref()) {
+            tracing::warn!(
+                path,
+                "configured codebase_path does not exist; falling back to raw text"
+            );
+            emit_pipeline_status(&self.app, "codebase_path_missing", Some(mode));
+            return raw.to_string();
         }
 
         match mode {
@@ -729,6 +726,14 @@ impl Worker {
     }
 }
 
+/// The configured codebase folder, if `mode` searches it and it is gone.
+/// Cleanup and Plan never read it, so they carry on without it.
+fn missing_codebase(mode: Mode, codebase: Option<&str>) -> Option<&str> {
+    codebase.filter(|path| {
+        matches!(mode, Mode::Transcribe | Mode::Greppy) && !std::path::Path::new(path).is_dir()
+    })
+}
+
 /// Lowercase mode string for the history `mode` column (parity with the Python
 /// mode strings: `"transcribe" | "cleanup" | "plan" | "greppy"`).
 fn mode_str_lowercase(mode: Mode) -> &'static str {
@@ -784,6 +789,20 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_codebase_only_affects_the_modes_that_search_it() {
+        let gone = std::env::temp_dir().join("packetvoice-no-such-folder");
+        let gone = gone.to_str();
+        assert_eq!(missing_codebase(Mode::Transcribe, gone), gone);
+        assert_eq!(missing_codebase(Mode::Greppy, gone), gone);
+        assert_eq!(missing_codebase(Mode::Cleanup, gone), None);
+        assert_eq!(missing_codebase(Mode::Plan, gone), None);
+
+        let here = std::env::temp_dir();
+        assert_eq!(missing_codebase(Mode::Greppy, here.to_str()), None);
+        assert_eq!(missing_codebase(Mode::Greppy, None), None);
+    }
 
     #[test]
     fn mode_strings_are_lowercase() {

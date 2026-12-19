@@ -45,8 +45,8 @@ let cachedEntries = [];
 let pipelineBannerTimer = null;
 // Text typed into the history search box.
 let searchQuery = '';
-// A microphone problem reported during the current recording. It is repeated on
-// the final status, which would otherwise hide it a moment later.
+// A problem reported during the current recording. It is repeated on the final
+// status, which would otherwise hide it a moment later.
 let captureWarning = '';
 // Model name -> percent, for downloads started from this window.
 const modelDownloads = {};
@@ -71,6 +71,7 @@ const PIPELINE_MESSAGES = {
   cancelled: 'Cancelled. Nothing was pasted or saved.',
   too_short: 'That recording was too short to transcribe.',
   no_speech: 'No speech was detected.',
+  codebase_path_missing: 'Your codebase folder is missing, so no code context was added.',
   mic_fallback: 'Your selected microphone is unavailable, so the system default is recording.',
   mic_stalled: 'The microphone stopped sending audio. What was captured will still be transcribed.',
 };
@@ -85,8 +86,8 @@ function showPipelineStatus(phase, mode) {
     pipelineBannerTimer = null;
   }
 
-  const isMicWarning = phase === 'mic_fallback' || phase === 'mic_stalled';
-  if (isMicWarning) captureWarning = PIPELINE_MESSAGES[phase];
+  const isWarning = ['mic_fallback', 'mic_stalled', 'codebase_path_missing'].includes(phase);
+  if (isWarning) captureWarning = PIPELINE_MESSAGES[phase];
   const isOutcome = ['done', 'paste_failed', 'cancelled', 'too_short', 'no_speech', 'failed'].includes(phase);
 
   let text = PIPELINE_MESSAGES[phase] || phase.replaceAll('_', ' ');
@@ -95,7 +96,7 @@ function showPipelineStatus(phase, mode) {
     ? ` (${mode})`
     : '';
   message.textContent = text + modeSuffix;
-  banner.classList.toggle('error', isMicWarning || ['paste_failed', 'failed', 'not_ready', 'busy', 'permission_needed', 'model_unavailable'].includes(phase));
+  banner.classList.toggle('error', isWarning || ['paste_failed', 'failed', 'not_ready', 'busy', 'permission_needed', 'model_unavailable'].includes(phase));
   banner.classList.toggle('success', ['ready', 'done'].includes(phase));
   banner.hidden = false;
 
