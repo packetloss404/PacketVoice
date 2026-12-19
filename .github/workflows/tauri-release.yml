@@ -46,7 +46,7 @@ jobs:
       matrix:
         include:
           # Apple Silicon (aarch64) -> .dmg
-          - platform: macos-14
+          - platform: macos-15
             target: aarch64-apple-darwin
             args: '--target aarch64-apple-darwin --bundles dmg'
           # NOTE: Intel Mac (x86_64) .dmg removed. The macos-13 GitHub-hosted
@@ -161,7 +161,7 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - macos-14
+          - macos-15
           - windows-latest
           - ubuntu-latest
 

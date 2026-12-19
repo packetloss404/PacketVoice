@@ -61,5 +61,5 @@ In rough order of effort:
 
 - This doc: `docs/intel-mac-todo.md`
 - Workflow comment: `.github/workflows/tauri-release.yml` (release
-  matrix, near the macos-14 leg)
+  matrix, near the macos-15 leg)
 - Last attempt: 2026-08-19
