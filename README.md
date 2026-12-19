@@ -32,6 +32,17 @@ Press **Esc** while a recording is transcribing to throw it away; nothing is
 pasted or saved. Let go of the chord first, because Windows claims combinations
 such as `Ctrl+Shift+Esc` for itself.
 
+## Upgrading from VibeToText
+
+- History, models and settings carry over: they stay in `~/.vibetotext`.
+- Windows: the `.msi` installer is set up to replace VibeToText. The `.exe`
+  installer is not, so uninstall VibeToText first. The old and new apps cannot
+  run at the same time.
+- If you use the local API, rename its token variable to
+  `PACKETVOICE_LOCAL_API_TOKEN`.
+- The repository moved to
+  [packetloss404/PacketVoice](https://github.com/packetloss404/PacketVoice).
+
 ## Features
 
 - **Local transcription** via `whisper-rs` (bundled whisper.cpp), with a
@@ -40,11 +51,13 @@ such as `Ctrl+Shift+Esc` for itself.
   falls back to raw text when no API key is set.
 - **Semantic code search** via the external [`greppy`](https://crates.io) CLI
   (optional; degrades gracefully when absent).
-- **Auto-paste** at the cursor with a clipboard fallback.
+- **Auto-paste** at the cursor with a clipboard fallback, and a notice on the
+  overlay if the paste could not be sent.
 - **Floating waveform overlay** while recording, which warns if the microphone
   drops out.
 - **Microphone picker** that follows a device when the list reorders, with a
   quick level test.
+- **Language choice** (or auto-detect) and an adjustable recording limit.
 - **Model manager** to download or delete models, and a searchable history with
   per-entry delete.
 - **Analytics dashboard** (D3): streaks, WPM, activity heatmap, vocabulary,
@@ -82,13 +95,13 @@ CPU-only by default. GPU backends are opt-in: `cargo tauri build --features meta
 
 - `~/.vibetotext/config.json` — audio device, whisper model, spoken language
   (English by default, or auto-detect), recording limit (60 s by default, 10 s to
-  30 min), custom dictionary,
-  codebase path (for greppy), overlay position.
+  30 min), custom dictionary, codebase path (for greppy), overlay position.
 - Gemini key resolution: `GEMINI_API_KEY` / `GOOGLE_API_KEY` env →
   `~/.vibetotext/.env` → legacy `config.json`. The Settings UI writes the
   private `.env` file without returning the key to the webview.
-- **Models** download on first use to `~/.vibetotext/models/ggml-<model>.bin`
-  (nothing is bundled); downloads are size- and checksum-verified before use.
+- **Models** download on first use, or ahead of time from Settings, to
+  `~/.vibetotext/models/ggml-<model>.bin` (nothing is bundled); downloads are
+  size- and checksum-verified before use.
 
 The `~/.vibetotext` data directory is kept stable across renames so existing
 history and models are not split when the product name changes.
@@ -98,6 +111,8 @@ The optional `local-api` feature requires `PACKETVOICE_LOCAL_API_TOKEN` and an
 
 ## Platform notes
 
+- The recording features added for PacketVoice (microphone handling, cancel,
+  language, model manager, paste notice) have so far only been run on Windows.
 - **Linux:** X11 / XWayland is the supported path (global hotkeys via `rdev` are
   X11-only); native Wayland is a planned follow-up (swap the hotkey backend to
   `hotkey-listener`).

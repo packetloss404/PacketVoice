@@ -4,6 +4,7 @@
 
 ### Added
 - **Cancel with Esc**, during a recording or while it transcribes.
+- **Paste-failure notice**: the overlay says the text is on the clipboard when it cannot be pasted for you.
 - **Language choice** (English stays the default) and an adjustable recording limit.
 - **Microphone test**, a warning when the selected microphone is missing or stops sending audio, and a "System default" choice.
 - **Model manager** (download with progress, delete), history search and single-entry delete.
@@ -11,6 +12,8 @@
 
 ### Fixed
 - The recording overlay no longer appears at startup, before anything is being recorded.
+- Showing the overlay cannot take focus from the app you are dictating into.
+- The local API's audio decoding passes lint on newer Rust releases.
 - The history list no longer stays on screen behind the Settings, Microphone, Dictionary and Analytics tabs.
 - The microphone is remembered by its system ID, so reordering devices no longer picks the wrong one.
 - Clearing history now removes the text from the database file as well.
@@ -18,6 +21,8 @@
 ### Changed
 - **Renamed VibeToText to PacketVoice** — product name, window and tray text, crate and binary (`packetvoice`), log file (`packetvoice.log`) and installer names.
 - The `local-api` token variable is now `PACKETVOICE_LOCAL_API_TOKEN` (was `VIBETOTEXT_LOCAL_API_TOKEN`).
+- The GitHub repository is now `packetloss404/PacketVoice`.
+- The Mac CI and release jobs run on `macos-15`, because GitHub no longer supports `macos-14`.
 
 ### Unchanged on purpose
 - Data stays in `~/.vibetotext`, so history, models and settings carry over.
