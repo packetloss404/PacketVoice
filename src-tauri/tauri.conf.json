@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VibeToText",
+  "productName": "PacketVoice",
   "version": "2.0.0",
   "identifier": "com.vibetotext.app",
   "build": {
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "VibeToText",
+        "title": "PacketVoice",
         "width": 640,
         "height": 680,
         "minWidth": 480,
@@ -31,7 +31,7 @@
     "targets": ["nsis", "msi", "app", "dmg", "deb", "appimage"],
     "category": "Productivity",
     "shortDescription": "Local push-to-talk voice transcription with AI cleanup.",
-    "longDescription": "VibeToText is a cross-platform push-to-talk dictation app. It records audio via a global hotkey, transcribes locally with whisper.cpp, optionally cleans up or restructures the text with Gemini, and auto-pastes the result. Includes a history dashboard with VADER sentiment analytics and a transparent waveform overlay.",
+    "longDescription": "PacketVoice is a cross-platform push-to-talk dictation app. It records audio via a global hotkey, transcribes locally with whisper.cpp, optionally cleans up or restructures the text with Gemini, and auto-pastes the result. Includes a history dashboard with VADER sentiment analytics and a transparent waveform overlay.",
     "publisher": "Ian Walmsley",
     "homepage": "https://github.com/packetloss404/vibetotext",
     "copyright": "Copyright (c) 2025 dyoburon; Copyright (c) 2026 Ian Walmsley",
@@ -55,6 +55,9 @@
     },
     "windows": {
       "certificateThumbprint": null,
+      "wix": {
+        "upgradeCode": "c5113de7-2d7f-5959-a467-e2fbb602c55f"
+      },
       "nsis": {
         "installMode": "currentUser"
       }

@@ -4,7 +4,7 @@
 
 ## What's missing
 
-`VibeToText_2.0.0_x64.dmg` — Intel Mac (x86_64) installer. The other 5
+`PacketVoice_2.0.0_x64.dmg` — Intel Mac (x86_64) installer. The other 5
 release assets ship in v2.0.0 (aarch64 .dmg, Windows nsis+msi, Linux
 deb+appimage).
 
@@ -40,7 +40,7 @@ cd src-tauri
 cargo tauri build --target x86_64-apple-darwin --bundles dmg
 ```
 
-The output is `src-tauri/target/release/bundle/dmg/VibeToText_2.0.0_x64.dmg`.
+The output is `src-tauri/target/release/bundle/dmg/PacketVoice_2.0.0_x64.dmg`.
 
 ## How to unblock
 

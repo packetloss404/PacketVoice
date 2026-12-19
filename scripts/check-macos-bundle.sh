@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VibeToText — macOS bundle inspection script
+# PacketVoice — macOS bundle inspection script
 #
 # Purpose: determine whether `com.apple.security.cs.disable-library-validation`
 # is actually NEEDED by our app, or whether whisper.cpp is statically linked
@@ -10,7 +10,7 @@
 #   cargo tauri build --target aarch64-apple-darwin
 #   ./scripts/check-macos-bundle.sh
 #
-# Or, if the bundle already exists at src-tauri/target/release/bundle/.../VibeToText.app,
+# Or, if the bundle already exists at src-tauri/target/release/bundle/.../PacketVoice.app,
 # just run the script.
 #
 # Exit codes:
@@ -21,24 +21,24 @@
 set -euo pipefail
 
 # Locate the .app bundle under target/release/bundle/macos or target/release/bundle/dmg.
-APP_PATH="$(find src-tauri/target -name 'VibeToText.app' -type d 2>/dev/null | head -1 || true)"
+APP_PATH="$(find src-tauri/target -name 'PacketVoice.app' -type d 2>/dev/null | head -1 || true)"
 if [ -z "$APP_PATH" ]; then
-    APP_PATH="$(find src-tauri/target -name 'VibeToText.app' -type d 2>/dev/null | head -1 || true)"
+    APP_PATH="$(find src-tauri/target -name 'PacketVoice.app' -type d 2>/dev/null | head -1 || true)"
 fi
 if [ -z "$APP_PATH" ]; then
-    echo "ERROR: VibeToText.app not found under src-tauri/target/."
+    echo "ERROR: PacketVoice.app not found under src-tauri/target/."
     echo "Build it first: cargo tauri build"
     exit 2
 fi
 
-BIN="$APP_PATH/Contents/MacOS/VibeToText"
+BIN="$APP_PATH/Contents/MacOS/packetvoice"
 if [ ! -f "$BIN" ]; then
     echo "ERROR: $BIN not found"
     exit 2
 fi
 
 echo "============================================================"
-echo "VibeToText bundle: $APP_PATH"
+echo "PacketVoice bundle: $APP_PATH"
 echo "============================================================"
 echo
 
@@ -62,7 +62,7 @@ while IFS= read -r line; do
         /System/Library/*|/usr/lib/*|@executable_path/*|@rpath/*.dylib|@loader_path/*) continue ;;
         # Apple-bundled frameworks (linked via @rpath) — typically safe
         # but worth flagging the path explicitly.
-        */VibeToText.app/Contents/*) continue ;;
+        */PacketVoice.app/Contents/*) continue ;;
         # @rpath expansions we couldn't determine; flag for review
         @rpath/*) echo "  ? $path" ; NEEDS_DISABLE=1; continue ;;
     esac

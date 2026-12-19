@@ -1,4 +1,4 @@
-// Analytics Charts for VibeToText
+// Analytics Charts for PacketVoice
 // Uses D3.js v7 for visualizations
 
 const CHART_COLORS = {

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Renamed VibeToText to PacketVoice** — product name, window and tray text, crate and binary (`packetvoice`), log file (`packetvoice.log`) and installer names.
+- The `local-api` token variable is now `PACKETVOICE_LOCAL_API_TOKEN` (was `VIBETOTEXT_LOCAL_API_TOKEN`).
+
+### Unchanged on purpose
+- Data stays in `~/.vibetotext`, so history, models and settings carry over.
+- The bundle identifier stays `com.vibetotext.app`, so the old and new app cannot run at the same time.
+- The Windows MSI upgrade code is pinned to the VibeToText value, so the new MSI replaces the old one. The NSIS `.exe` installer does not: uninstall VibeToText first.
+
 ## v2.0.0 — Architectural hardening + accessibility (2026-08-19)
 
 Second major release. After the Tauri rewrite in v0.1.0, this release lands the

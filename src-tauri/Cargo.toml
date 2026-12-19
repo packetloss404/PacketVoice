@@ -1,20 +1,20 @@
 [package]
-name = "vibetotext"
+name = "packetvoice"
 version = "2.0.0"
-description = "VibeToText - cross-platform push-to-talk transcription"
+description = "PacketVoice - cross-platform push-to-talk transcription"
 authors = ["Ian Walmsley", "dyoburon"]
 edition = "2021"
 rust-version = "1.94"
-default-run = "vibetotext"
+default-run = "packetvoice"
 
 # The library that main.rs drives. Tauri v2 convention: app logic lives in a
 # lib crate so it can also be reused by mobile/test targets.
 [lib]
-name = "vibetotext_lib"
+name = "packetvoice_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "vibetotext"
+name = "packetvoice"
 path = "src/main.rs"
 
 [build-dependencies]

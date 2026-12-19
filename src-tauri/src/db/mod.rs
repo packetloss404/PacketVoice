@@ -1,4 +1,4 @@
-//! SQLite history layer for VibeToText.
+//! SQLite history layer for PacketVoice.
 //!
 //! Port of `src/vibetotext/history.py`. Owns the canonical `entries` table over
 //! `~/.vibetotext/history.db`, with a `PRAGMA user_version`-gated migration that
@@ -203,7 +203,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        p.push(format!("vibetotext_test_{tag}_{nanos}.db"));
+        p.push(format!("packetvoice_test_{tag}_{nanos}.db"));
         p
     }
 

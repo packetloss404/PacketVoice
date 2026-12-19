@@ -3141,6 +3141,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "packetvoice"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "atomic-write-file",
+ "base64 0.22.1",
+ "cpal",
+ "dirs",
+ "enigo",
+ "keytap",
+ "phf 0.11.3",
+ "rdev",
+ "reqwest",
+ "rusqlite",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-window-state",
+ "thiserror 2.0.20",
+ "tiny_http",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "wait-timeout",
+ "whisper-rs",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5444,40 +5478,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vibetotext"
-version = "2.0.0"
-dependencies = [
- "anyhow",
- "arboard",
- "atomic-write-file",
- "base64 0.22.1",
- "cpal",
- "dirs",
- "enigo",
- "keytap",
- "phf 0.11.3",
- "rdev",
- "reqwest",
- "rusqlite",
- "rustfft",
- "serde",
- "serde_json",
- "sha1",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tauri-plugin-window-state",
- "thiserror 2.0.20",
- "tiny_http",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "wait-timeout",
- "whisper-rs",
- "windows 0.61.3",
-]
 
 [[package]]
 name = "vswhom"

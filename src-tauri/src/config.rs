@@ -246,7 +246,7 @@ impl AppConfig {
             .ok()
             .is_some_and(|dir| dotenv_lookup(&dir.join(".env")).is_some())
         {
-            return Some("VibeToText settings");
+            return Some("PacketVoice settings");
         }
         self.gemini_api_key
             .as_deref()
@@ -255,7 +255,7 @@ impl AppConfig {
             .map(|_| "legacy config")
     }
 
-    /// Store or clear the key managed by VibeToText in its private `.env`
+    /// Store or clear the key managed by PacketVoice in its private `.env`
     /// file. Existing unrelated variables and comments are preserved.
     pub fn set_managed_gemini_api_key(key: Option<&str>) -> Result<(), ConfigError> {
         let dir = Self::data_dir()?;
@@ -457,7 +457,7 @@ mod tests {
     fn tmp_path(name: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let unique = format!(
-            "vibetotext_cfg_test_{}_{}_{}",
+            "packetvoice_cfg_test_{}_{}_{}",
             std::process::id(),
             name,
             // monotonic-ish disambiguator

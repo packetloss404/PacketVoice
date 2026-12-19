@@ -8,7 +8,7 @@
 //! ## Security
 //! The server binds to `127.0.0.1` (loopback) on a fixed port **only** — never
 //! to `0.0.0.0` — and requires a bearer token from
-//! `VIBETOTEXT_LOCAL_API_TOKEN`. Do NOT change the bind address to a
+//! `PACKETVOICE_LOCAL_API_TOKEN`. Do NOT change the bind address to a
 //! non-loopback interface.
 //!
 //! ## Protocol (mirrors `socket_server.py`)
@@ -17,7 +17,7 @@
 //!
 //! - Request:  `POST /transcribe` with body
 //!   `{"audio_b64": "<base64 little-endian f32 samples>", "sample_rate": 16000}`
-//!   and `Authorization: Bearer <VIBETOTEXT_LOCAL_API_TOKEN>`.
+//!   and `Authorization: Bearer <PACKETVOICE_LOCAL_API_TOKEN>`.
 //! - Success:  `200` `{"text": "...", "duration_ms": 450}`
 //! - Error:    non-2xx `{"error": "..."}`
 //!
@@ -91,11 +91,11 @@ struct ErrorResponse {
 /// has not finished loading (download + first-use load), requests get
 /// `503 Service Unavailable` until it is.
 pub fn start(app: &tauri::AppHandle) -> Result<()> {
-    let token = std::env::var("VIBETOTEXT_LOCAL_API_TOKEN")
+    let token = std::env::var("PACKETVOICE_LOCAL_API_TOKEN")
         .ok()
         .map(|token| token.trim().to_string())
         .filter(|token| !token.is_empty())
-        .context("VIBETOTEXT_LOCAL_API_TOKEN must be set when the local-api feature is enabled")?;
+        .context("PACKETVOICE_LOCAL_API_TOKEN must be set when the local-api feature is enabled")?;
     // Bind eagerly so a port conflict surfaces to the caller now, not later in
     // the worker thread where it could only be logged.
     let server = tiny_http::Server::http(BIND_ADDR)
@@ -124,7 +124,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<()> {
     let state: AppState = app.state::<AppState>().inner().clone();
 
     std::thread::Builder::new()
-        .name("vibetotext-local-api".into())
+        .name("packetvoice-local-api".into())
         .spawn(move || {
             tracing::info!(
                 addr = BIND_ADDR,
