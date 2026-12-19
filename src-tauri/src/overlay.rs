@@ -32,7 +32,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use crate::config::AppConfig;
 
 /// Stable label for the overlay window (used by every helper to look it up).
-const OVERLAY_LABEL: &str = "overlay";
+pub(crate) const OVERLAY_LABEL: &str = "overlay";
 
 /// Logical size of the floating indicator, in DIPs. Mirrors the compact pill
 /// dimensions of the Python overlay (`ui.py`): wide enough for 25 bars, short.

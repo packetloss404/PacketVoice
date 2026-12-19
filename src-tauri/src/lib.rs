@@ -119,8 +119,14 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
-        // Persist + restore window size/position across launches.
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // Persist + restore window size/position across launches. Not for the
+        // overlay: the plugin shows any window it has no hidden state for,
+        // which left the recording bar on screen at startup.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&[overlay::OVERLAY_LABEL])
+                .build(),
+        )
         .setup(|app| {
             // Construct shared state and hand it to Tauri so command handlers
             // can resolve it with `State<AppState>`.

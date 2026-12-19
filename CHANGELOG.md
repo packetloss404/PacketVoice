@@ -10,6 +10,7 @@
 - Recordings under a quarter of a second are skipped, and more of whisper's silence noise is filtered out.
 
 ### Fixed
+- The recording overlay no longer appears at startup, before anything is being recorded.
 - The history list no longer stays on screen behind the Settings, Microphone, Dictionary and Analytics tabs.
 - The microphone is remembered by its system ID, so reordering devices no longer picks the wrong one.
 - Clearing history now removes the text from the database file as well.
