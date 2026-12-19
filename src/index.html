@@ -144,6 +144,17 @@
       </div>
 
       <div class="settings-section">
+        <h3>Hotkeys</h3>
+        <p class="settings-description">Hold the keys to record and let go to finish. History opens when you let go. Use two or more modifiers, a modifier with a key, or a function key; clear a row to switch it off.</p>
+        <div id="hotkey-rows"></div>
+        <div class="settings-input-row hotkey-actions">
+          <button id="hotkeys-save" class="orb-custom-btn">Save hotkeys</button>
+          <button id="hotkeys-reset" class="settings-secondary-btn">Restore defaults</button>
+        </div>
+        <p class="settings-status" id="hotkey-status" aria-live="polite"></p>
+      </div>
+
+      <div class="settings-section">
         <h3>Recording</h3>
         <p class="settings-description">Press Esc while a recording is being transcribed to throw it away.</p>
         <label for="language-select" class="settings-sublabel">Spoken language</label>

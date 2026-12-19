@@ -516,6 +516,83 @@ function showDictStatus(message) {
   }, 3000);
 }
 
+// Hotkeys: each mode is a set of modifier checkboxes plus an optional key.
+const HOTKEY_MODES = [
+  ['transcribe', 'Transcribe'],
+  ['cleanup', 'Cleanup'],
+  ['plan', 'Plan'],
+  ['greppy', 'Greppy'],
+  ['history', 'History'],
+];
+const IS_MAC = navigator.userAgent.includes('Mac');
+const MODIFIERS = [
+  ['Ctrl', 'Ctrl'],
+  ['Meta', IS_MAC ? 'Cmd' : navigator.userAgent.includes('Linux') ? 'Super' : 'Win'],
+  ['Alt', IS_MAC ? 'Option' : 'Alt'],
+  ['Shift', 'Shift'],
+];
+const HOTKEY_KEYS = [
+  'Space',
+  ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+];
+
+function hotkeyLabel(chord) {
+  return chord
+    .split('+')
+    .map(part => (MODIFIERS.find(([id]) => id === part) || [part, part])[1])
+    .join('+');
+}
+
+// The "hold this to record" hint on an empty history list.
+function showHotkeyHint(hotkeys) {
+  const chord = hotkeys.transcribe;
+  document.getElementById('empty-hint').textContent = chord
+    ? `Hold ${hotkeyLabel(chord)} to record`
+    : 'The Transcribe hotkey is switched off';
+}
+
+function renderHotkeyRows(hotkeys) {
+  document.getElementById('hotkey-rows').innerHTML = HOTKEY_MODES.map(([mode, label]) => {
+    const parts = (hotkeys[mode] || '').split('+');
+    const boxes = MODIFIERS.map(([id, name]) => `
+      <label class="hotkey-mod">
+        <input type="checkbox" value="${id}" ${parts.includes(id) ? 'checked' : ''}>${name}
+      </label>`).join('');
+    const options = ['', ...HOTKEY_KEYS].map(key =>
+      `<option value="${key}" ${key && parts.includes(key) ? 'selected' : ''}>${key || 'no key'}</option>`
+    ).join('');
+    return `
+      <fieldset class="hotkey-row" data-mode="${mode}">
+        <legend>${label}</legend>
+        ${boxes}
+        <select aria-label="${label} key">${options}</select>
+      </fieldset>`;
+  }).join('');
+  showHotkeyHint(hotkeys);
+}
+
+function chosenHotkeys() {
+  const chosen = {};
+  document.querySelectorAll('.hotkey-row').forEach(row => {
+    const parts = [...row.querySelectorAll('input:checked')].map(box => box.value);
+    const key = row.querySelector('select').value;
+    if (key) parts.push(key);
+    chosen[row.dataset.mode] = parts.join('+');
+  });
+  return chosen;
+}
+
+// An empty object restores the defaults.
+async function saveHotkeys(hotkeys, message) {
+  try {
+    renderHotkeyRows(await vtt.setHotkeys(hotkeys));
+    showSettingsStatus('hotkey-status', message);
+  } catch (err) {
+    showSettingsStatus('hotkey-status', String(err));
+  }
+}
+
 // Settings panel functions
 async function renderSettings() {
   const config = await loadConfig();
@@ -549,6 +626,11 @@ async function renderSettings() {
   languageSelect.value = language;
   document.getElementById('max-seconds').value = config.max_recording_seconds || 60;
   document.getElementById('codebase-path').value = config.codebase_path || '';
+  try {
+    renderHotkeyRows(await vtt.getHotkeys());
+  } catch (err) {
+    showSettingsStatus('hotkey-status', String(err));
+  }
   await refreshGeminiStatus();
   await refreshCodebasePathStatus();
 }
@@ -885,6 +967,12 @@ document.getElementById('orb-custom-save').addEventListener('click', saveOrbCust
 document.getElementById('model-select').addEventListener('change', (e) => {
   saveWhisperModel(e.target.value);
 });
+document.getElementById('hotkeys-save').addEventListener('click', () => {
+  saveHotkeys(chosenHotkeys(), 'Hotkeys saved');
+});
+document.getElementById('hotkeys-reset').addEventListener('click', () => {
+  saveHotkeys({}, 'Default hotkeys restored');
+});
 document.getElementById('model-list').addEventListener('click', handleModelAction);
 document.getElementById('language-select').addEventListener('change', (e) => {
   saveLanguage(e.target.value);
@@ -897,6 +985,9 @@ document.getElementById('history-clear').addEventListener('click', clearHistory)
 
 // Initial render
 render();
+vtt.getHotkeys()
+  .then(showHotkeyHint)
+  .catch(err => console.error('Error loading hotkeys:', err));
 if (typeof vtt.getPipelineStatus === 'function') {
   vtt.getPipelineStatus()
     .then(phase => showPipelineStatus(phase || 'preparing_model'))

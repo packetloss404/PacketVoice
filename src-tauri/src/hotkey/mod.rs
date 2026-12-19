@@ -7,7 +7,7 @@
 //! evdev-based `hotkey-listener` backend when we add native Wayland (plan §3/§9,
 //! risk #1).
 //!
-//! ## Chords (most-specific wins)
+//! ## Default chords (most-specific wins; the user can change them, see [`chord`])
 //!
 //! | Chord                | Mode         |
 //! |----------------------|--------------|
@@ -16,6 +16,10 @@
 //! | `meta+alt+shift`     | Greppy       |
 //! | `meta+alt+KeyP`      | Plan         |
 //! | `ctrl+alt`           | History      |
+//!
+//! A hotkey is also the start of many ordinary shortcuts (`Ctrl+Shift+T`). So
+//! another key or a mouse click shortly after a recording starts discards it,
+//! and History, which acts at once, waits until its chord is let go cleanly.
 //!
 //! ## Design notes (spike carry-forwards, plan §3)
 //!
@@ -34,6 +38,7 @@
 //! * **(d) Most-specific chord wins** (greppy beats cleanup/transcribe; plan
 //!   out-ranks the 2-mod-only chords) — encoded in [`resolve_chord`]'s scoring.
 
+pub mod chord;
 pub mod permissions;
 
 use std::collections::HashSet;
@@ -42,6 +47,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+
+pub use chord::{Bindings, ChordKey};
 
 /// When set, the rdev backend ignores ALL key events. Auto-paste raises this
 /// around its synthetic Ctrl/Cmd+V so the global listener doesn't see its own
@@ -93,6 +100,9 @@ pub enum HotkeyEvent {
     Stop(Mode),
     /// Esc: throw away the current recording or transcription.
     Cancel,
+    /// The hotkey turned out to be part of a shortcut: drop the recording
+    /// quietly.
+    Discard,
 }
 
 /// The non-printing modifiers we track, with left/right variants normalized to a
@@ -106,13 +116,10 @@ pub enum Modifier {
     Meta,
 }
 
-/// Printing keys that participate in a chord. We only care about the ones used
-/// by a chord (currently just `P` for Plan); everything else is "some other
-/// printing key" and is irrelevant to chord resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PrintingKey {
-    P,
-}
+/// Another key within this long of a recording starting means the hotkey was
+/// really the start of a shortcut. Later presses are left alone so a stray key
+/// cannot throw away a long dictation.
+pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(2);
 
 /// A held chord is force-stopped after this many seconds unless the user picks
 /// a different limit.
@@ -125,58 +132,6 @@ pub fn set_max_hold_secs(secs: u64) {
     MAX_HOLD_SECS.store(secs, Ordering::SeqCst);
 }
 
-/// Pure chord resolver: given the currently-held modifiers and the
-/// chord-relevant printing key that is down (if any), return the [`Mode`] that
-/// should be active, or `None` if no chord matches.
-///
-/// "Most-specific wins" is implemented by scoring each candidate chord by the
-/// number of keys it requires and keeping the highest score. This makes:
-///
-/// * greppy (`meta+alt+shift`, 3) beat cleanup (`alt+shift`, 2) and transcribe
-///   (`ctrl+shift`, 2) when all of meta/alt/shift are held,
-/// * plan (`meta+alt`+`P`, 3) win over any 2-mod chord while `P` is down,
-/// * `meta+alt` *alone* (no shift, no `P`) resolve to `None` — it is only a
-///   shared prefix, never a chord on its own.
-///
-/// The function is **total and side-effect-free** so it can be unit-tested
-/// exhaustively and reused by either backend.
-pub fn resolve_chord(mods: &HashSet<Modifier>, printing_key: Option<PrintingKey>) -> Option<Mode> {
-    use Modifier::*;
-
-    let has = |m: Modifier| mods.contains(&m);
-
-    // (chord modes, predicate that it is fully satisfied, specificity score)
-    //
-    // Specificity = number of keys that must be held. Modifier-only chords score
-    // by their modifier count; Plan additionally counts its printing key.
-    let mut best: Option<(Mode, u32)> = None;
-    let mut consider = |mode: Mode, satisfied: bool, score: u32| {
-        if satisfied {
-            match best {
-                Some((_, b)) if b >= score => {}
-                _ => best = Some((mode, score)),
-            }
-        }
-    };
-
-    // Plan: meta+alt+P (score 3). Requires the printing key to be down.
-    consider(
-        Mode::Plan,
-        has(Meta) && has(Alt) && printing_key == Some(PrintingKey::P),
-        3,
-    );
-    // Greppy: meta+alt+shift (score 3).
-    consider(Mode::Greppy, has(Meta) && has(Alt) && has(Shift), 3);
-    // Cleanup: alt+shift (score 2).
-    consider(Mode::Cleanup, has(Alt) && has(Shift), 2);
-    // Transcribe: ctrl+shift (score 2).
-    consider(Mode::Transcribe, has(Ctrl) && has(Shift), 2);
-    // History: ctrl+alt (score 2).
-    consider(Mode::History, has(Ctrl) && has(Alt), 2);
-
-    best.map(|(mode, _)| mode)
-}
-
 /// Abstraction over the OS keyboard-event source. Implemented by
 /// [`RdevBackend`] today; a Wayland/evdev backend can be dropped in later
 /// without touching [`spawn`] or the pipeline (plan §3/§9, risk #1).
@@ -187,7 +142,7 @@ pub trait HotkeyBackend {
     fn run(self: Box<Self>, sink: Box<dyn Fn(HotkeyEvent) + Send>);
 }
 
-/// The currently-active recording, if any.
+/// The chord currently held, and since when.
 struct Active {
     mode: Mode,
     started: Instant,
@@ -197,35 +152,31 @@ struct Active {
 /// key-state transitions through here so the START/STOP/auto-cutoff semantics
 /// (and the carry-forward fixes) live in exactly one place.
 ///
-/// Backends call:
-/// * [`StateMachine::on_modifier_change`] when a modifier goes down/up,
-/// * [`StateMachine::on_printing_key`] when a chord-relevant printing key goes
-///   down/up,
-/// * [`StateMachine::tick`] periodically to enforce the auto-cutoff.
+/// Backends call [`on_modifier_change`](Self::on_modifier_change) and
+/// [`on_key`](Self::on_key) for keys that can be part of a chord,
+/// [`on_other_input`](Self::on_other_input) for any other key or a mouse
+/// button, and [`tick`](Self::tick) periodically for the auto-cutoff.
+#[derive(Default)]
 pub struct StateMachine {
+    bindings: Bindings,
     held: HashSet<Modifier>,
-    printing: Option<PrintingKey>,
+    key: Option<ChordKey>,
     active: Option<Active>,
-}
-
-impl Default for StateMachine {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Set after a chord was abandoned: nothing starts until all is released.
+    blocked: bool,
 }
 
 impl StateMachine {
     pub fn new() -> Self {
-        Self {
-            held: HashSet::new(),
-            printing: None,
-            active: None,
-        }
+        Self::default()
+    }
+
+    /// Use the user's hotkeys from here on.
+    pub fn set_bindings(&mut self, bindings: Bindings) {
+        self.bindings = bindings;
     }
 
     /// A modifier transitioned. `down == true` for press, `false` for release.
-    /// Returns any emitted event(s) — at most a STOP followed by a START when a
-    /// transition both ends one chord and begins another (carry-forward (b)).
     pub fn on_modifier_change(&mut self, m: Modifier, down: bool) -> Vec<HotkeyEvent> {
         if down {
             self.held.insert(m);
@@ -235,78 +186,121 @@ impl StateMachine {
         self.reevaluate()
     }
 
-    /// A chord-relevant printing key transitioned. Unrelated printing keys must
-    /// NOT be routed here (carry-forward (a)): the backend only forwards keys it
-    /// maps to a [`PrintingKey`].
-    pub fn on_printing_key(&mut self, k: PrintingKey, down: bool) -> Vec<HotkeyEvent> {
+    /// A letter, digit, function key or space transitioned. One that completes
+    /// no chord counts as other input.
+    pub fn on_key(&mut self, key: ChordKey, down: bool) -> Vec<HotkeyEvent> {
         if down {
-            self.printing = Some(k);
-        } else if self.printing == Some(k) {
-            self.printing = None;
+            if self.bindings.uses_key(key) {
+                self.key = Some(key);
+            }
+            let completes_a_chord = self
+                .bindings
+                .resolve(&self.held, Some(key))
+                .and_then(|mode| self.bindings.get(mode))
+                .is_some_and(|chord| chord.key == Some(key));
+            if !completes_a_chord {
+                return self.on_other_input();
+            }
+        } else if self.key == Some(key) {
+            self.key = None;
+        } else {
+            return Vec::new();
         }
         self.reevaluate()
     }
 
-    /// Re-derive the desired active mode from current key state and reconcile it
-    /// against what is actually active, emitting STOP/START as needed.
-    ///
-    /// Reconciliation logic (single active recording invariant):
-    /// * desired == active.mode  -> nothing (still holding the same chord),
-    /// * desired != active.mode  -> STOP old, then START new if desired is Some,
-    /// * desired Some, none active -> START,
-    /// * desired None, active     -> STOP.
-    ///
-    /// Because we STOP before any START, the Plan<->Greppy transition over the
-    /// shared `meta+alt` prefix cannot double-fire (carry-forward (b)).
-    fn reevaluate(&mut self) -> Vec<HotkeyEvent> {
-        let desired = resolve_chord(&self.held, self.printing);
-        let mut out = Vec::new();
+    /// Something that is not part of any chord happened while keys may be held.
+    pub fn on_other_input(&mut self) -> Vec<HotkeyEvent> {
+        match &self.active {
+            // History has not acted yet, so it can simply be forgotten.
+            Some(a) if a.mode == Mode::History => {
+                self.abandon();
+                Vec::new()
+            }
+            Some(a) if a.started.elapsed() < INTERRUPT_WINDOW => {
+                self.abandon();
+                vec![HotkeyEvent::Discard]
+            }
+            _ => Vec::new(),
+        }
+    }
 
-        match (&self.active, desired) {
-            (Some(a), Some(d)) if a.mode == d => {
-                // Same chord still held; no event.
-            }
-            (Some(a), Some(d)) => {
-                out.push(HotkeyEvent::Stop(a.mode));
-                out.push(HotkeyEvent::Start(d));
-                self.active = Some(Active {
-                    mode: d,
-                    started: Instant::now(),
-                });
-            }
-            (Some(a), None) => {
-                out.push(HotkeyEvent::Stop(a.mode));
-                self.active = None;
-            }
-            (None, Some(d)) => {
-                out.push(HotkeyEvent::Start(d));
-                self.active = Some(Active {
-                    mode: d,
-                    started: Instant::now(),
-                });
-            }
-            (None, None) => {}
+    /// Forget the held chord without emitting anything.
+    pub fn abandon(&mut self) {
+        self.active = None;
+        self.blocked = !(self.held.is_empty() && self.key.is_none());
+    }
+
+    /// Reconcile the held keys with what is active.
+    ///
+    /// Completing a longer chord keeps the same recording under the new mode;
+    /// letting go of part of a chord only stops it. Any other change stops the
+    /// old mode before starting the new one. History is reported, as a Start,
+    /// only once its chord is released.
+    fn reevaluate(&mut self) -> Vec<HotkeyEvent> {
+        if self.held.is_empty() && self.key.is_none() {
+            self.blocked = false;
+        }
+        let mut next = if self.blocked {
+            None
+        } else {
+            self.bindings.resolve(&self.held, self.key)
+        };
+        let current = self.active.as_ref().map(|a| a.mode);
+        let mut out = Vec::new();
+        if current == next {
+            return out;
         }
 
+        if let Some(old) = current {
+            let old_chord = self.bindings.get(old);
+            let new_chord = next.and_then(|mode| self.bindings.get(mode));
+            let extends = |a: Option<chord::Chord>, b: Option<chord::Chord>| {
+                a.zip(b).is_some_and(|(a, b)| a.extends(&b))
+            };
+            if old == Mode::History {
+                if next.is_none() {
+                    out.push(HotkeyEvent::Start(Mode::History));
+                }
+            } else if extends(new_chord, old_chord) && next != Some(Mode::History) {
+                if let (Some(active), Some(mode)) = (self.active.as_mut(), next) {
+                    active.mode = mode;
+                }
+                return out;
+            } else {
+                out.push(HotkeyEvent::Stop(old));
+                if extends(old_chord, new_chord) {
+                    next = None;
+                    self.blocked = true;
+                }
+            }
+        }
+
+        self.active = next.map(|mode| Active {
+            mode,
+            started: Instant::now(),
+        });
+        if let Some(mode) = next.filter(|mode| *mode != Mode::History) {
+            out.push(HotkeyEvent::Start(mode));
+        }
         out
     }
 
     /// Enforce the auto-cutoff. Returns a STOP if the active chord has been
-    /// held past the configured limit. The chord stays "held" in key state, so it
-    /// will NOT immediately re-START: a fresh START requires releasing and
-    /// re-pressing (matching the spike's behavior).
+    /// held past the configured limit; a fresh START then needs the keys to be
+    /// released first.
     pub fn tick(&mut self) -> Option<HotkeyEvent> {
-        if let Some(a) = &self.active {
-            if a.started.elapsed() >= Duration::from_secs(MAX_HOLD_SECS.load(Ordering::SeqCst)) {
-                let mode = a.mode;
-                self.active = None;
-                return Some(HotkeyEvent::Stop(mode));
-            }
-        }
-        None
+        let limit = Duration::from_secs(MAX_HOLD_SECS.load(Ordering::SeqCst));
+        let mode = self
+            .active
+            .as_ref()
+            .filter(|a| a.started.elapsed() >= limit)?
+            .mode;
+        self.abandon();
+        (mode != Mode::History).then_some(HotkeyEvent::Stop(mode))
     }
 
-    /// Test/integration hook: is a recording currently active, and in which mode.
+    /// Test/integration hook: which mode's chord is active.
     #[allow(dead_code)]
     pub fn active_mode(&self) -> Option<Mode> {
         self.active.as_ref().map(|a| a.mode)
@@ -355,14 +349,61 @@ mod rdev_impl {
         }
     }
 
-    /// Map a raw rdev `Key` to a chord-relevant [`PrintingKey`], if any. Returns
-    /// `None` for every key that no chord uses — those must never reach the
-    /// state machine's printing-key path (carry-forward (a)).
-    fn printing_of(key: Key) -> Option<PrintingKey> {
-        match key {
-            Key::KeyP => Some(PrintingKey::P),
-            _ => None,
-        }
+    /// Map a raw rdev `Key` to a key a chord may use, if it is one.
+    fn chord_key_of(key: Key) -> Option<ChordKey> {
+        use ChordKey::{Digit, Function, Letter};
+        Some(match key {
+            Key::KeyA => Letter('A'),
+            Key::KeyB => Letter('B'),
+            Key::KeyC => Letter('C'),
+            Key::KeyD => Letter('D'),
+            Key::KeyE => Letter('E'),
+            Key::KeyF => Letter('F'),
+            Key::KeyG => Letter('G'),
+            Key::KeyH => Letter('H'),
+            Key::KeyI => Letter('I'),
+            Key::KeyJ => Letter('J'),
+            Key::KeyK => Letter('K'),
+            Key::KeyL => Letter('L'),
+            Key::KeyM => Letter('M'),
+            Key::KeyN => Letter('N'),
+            Key::KeyO => Letter('O'),
+            Key::KeyP => Letter('P'),
+            Key::KeyQ => Letter('Q'),
+            Key::KeyR => Letter('R'),
+            Key::KeyS => Letter('S'),
+            Key::KeyT => Letter('T'),
+            Key::KeyU => Letter('U'),
+            Key::KeyV => Letter('V'),
+            Key::KeyW => Letter('W'),
+            Key::KeyX => Letter('X'),
+            Key::KeyY => Letter('Y'),
+            Key::KeyZ => Letter('Z'),
+            Key::Num0 => Digit('0'),
+            Key::Num1 => Digit('1'),
+            Key::Num2 => Digit('2'),
+            Key::Num3 => Digit('3'),
+            Key::Num4 => Digit('4'),
+            Key::Num5 => Digit('5'),
+            Key::Num6 => Digit('6'),
+            Key::Num7 => Digit('7'),
+            Key::Num8 => Digit('8'),
+            Key::Num9 => Digit('9'),
+            Key::F1 => Function(1),
+            Key::F2 => Function(2),
+            Key::F3 => Function(3),
+            Key::F4 => Function(4),
+            Key::F5 => Function(5),
+            Key::F6 => Function(6),
+            Key::F7 => Function(7),
+            Key::F8 => Function(8),
+            Key::F9 => Function(9),
+            Key::F10 => Function(10),
+            Key::F11 => Function(11),
+            Key::F12 => Function(12),
+            Key::Space => ChordKey::Space,
+            _ => return None,
+        })
     }
 
     impl HotkeyBackend for RdevBackend {
@@ -390,32 +431,35 @@ mod rdev_impl {
                     Ok(event) => {
                         // Ignore events while suppressed (our own auto-paste
                         // injecting synthetic keys); tick() below still runs.
+                        sm.set_bindings(chord::current());
                         let events = if SUPPRESS_HOTKEYS.load(Ordering::SeqCst) {
                             Vec::new()
                         } else {
                             match event.event_type {
-                                EventType::KeyPress(Key::Escape) => vec![HotkeyEvent::Cancel],
+                                EventType::KeyPress(Key::Escape) => {
+                                    sm.abandon();
+                                    vec![HotkeyEvent::Cancel]
+                                }
                                 EventType::KeyPress(key) => {
                                     if let Some(m) = modifier_of(key) {
                                         sm.on_modifier_change(m, true)
-                                    } else if let Some(p) = printing_of(key) {
-                                        sm.on_printing_key(p, true)
+                                    } else if let Some(k) = chord_key_of(key) {
+                                        sm.on_key(k, true)
                                     } else {
-                                        // Unrelated printing key while modifiers are
-                                        // held: deliberately NOT routed (no spurious
-                                        // START) — carry-forward (a).
-                                        Vec::new()
+                                        sm.on_other_input()
                                     }
                                 }
                                 EventType::KeyRelease(key) => {
                                     if let Some(m) = modifier_of(key) {
                                         sm.on_modifier_change(m, false)
-                                    } else if let Some(p) = printing_of(key) {
-                                        sm.on_printing_key(p, false)
+                                    } else if let Some(k) = chord_key_of(key) {
+                                        sm.on_key(k, false)
                                     } else {
                                         Vec::new()
                                     }
                                 }
+                                // Ctrl+Shift+click is a shortcut too.
+                                EventType::ButtonPress(_) => sm.on_other_input(),
                                 _ => Vec::new(),
                             }
                         };
@@ -489,13 +533,61 @@ mod keytap_impl {
         }
     }
 
-    /// Map a keytap [`Key`] to a chord-relevant [`PrintingKey`], if any. All
-    /// other printing keys must NOT reach the state machine (carry-forward (a)).
-    fn printing_of(key: Key) -> Option<PrintingKey> {
-        match key {
-            Key::P => Some(PrintingKey::P),
-            _ => None,
-        }
+    /// Map a keytap [`Key`] to a key a chord may use, if it is one.
+    fn chord_key_of(key: Key) -> Option<ChordKey> {
+        use ChordKey::{Digit, Function, Letter};
+        Some(match key {
+            Key::A => Letter('A'),
+            Key::B => Letter('B'),
+            Key::C => Letter('C'),
+            Key::D => Letter('D'),
+            Key::E => Letter('E'),
+            Key::F => Letter('F'),
+            Key::G => Letter('G'),
+            Key::H => Letter('H'),
+            Key::I => Letter('I'),
+            Key::J => Letter('J'),
+            Key::K => Letter('K'),
+            Key::L => Letter('L'),
+            Key::M => Letter('M'),
+            Key::N => Letter('N'),
+            Key::O => Letter('O'),
+            Key::P => Letter('P'),
+            Key::Q => Letter('Q'),
+            Key::R => Letter('R'),
+            Key::S => Letter('S'),
+            Key::T => Letter('T'),
+            Key::U => Letter('U'),
+            Key::V => Letter('V'),
+            Key::W => Letter('W'),
+            Key::X => Letter('X'),
+            Key::Y => Letter('Y'),
+            Key::Z => Letter('Z'),
+            Key::Digit0 => Digit('0'),
+            Key::Digit1 => Digit('1'),
+            Key::Digit2 => Digit('2'),
+            Key::Digit3 => Digit('3'),
+            Key::Digit4 => Digit('4'),
+            Key::Digit5 => Digit('5'),
+            Key::Digit6 => Digit('6'),
+            Key::Digit7 => Digit('7'),
+            Key::Digit8 => Digit('8'),
+            Key::Digit9 => Digit('9'),
+            Key::F1 => Function(1),
+            Key::F2 => Function(2),
+            Key::F3 => Function(3),
+            Key::F4 => Function(4),
+            Key::F5 => Function(5),
+            Key::F6 => Function(6),
+            Key::F7 => Function(7),
+            Key::F8 => Function(8),
+            Key::F9 => Function(9),
+            Key::F10 => Function(10),
+            Key::F11 => Function(11),
+            Key::F12 => Function(12),
+            Key::Space => ChordKey::Space,
+            _ => return None,
+        })
     }
 
     impl HotkeyBackend for KeytapBackend {
@@ -538,12 +630,16 @@ mod keytap_impl {
                     _ => continue,
                 };
                 let down = matches!(event.kind, EventKind::KeyDown(_));
+                sm.set_bindings(chord::current());
                 let events = if key == Key::Escape && down {
+                    sm.abandon();
                     vec![HotkeyEvent::Cancel]
                 } else if let Some(m) = modifier_of(key) {
                     sm.on_modifier_change(m, down)
-                } else if let Some(p) = printing_of(key) {
-                    sm.on_printing_key(p, down)
+                } else if let Some(k) = chord_key_of(key) {
+                    sm.on_key(k, down)
+                } else if down {
+                    sm.on_other_input()
                 } else {
                     Vec::new()
                 };
@@ -620,8 +716,34 @@ pub fn spawn(on_event: impl Fn(HotkeyEvent) + Send + 'static) -> bool {
 mod tests {
     use super::*;
 
+    const P: ChordKey = ChordKey::Letter('P');
+    const T: ChordKey = ChordKey::Letter('T');
+
     fn mods(list: &[Modifier]) -> HashSet<Modifier> {
         list.iter().copied().collect()
+    }
+
+    fn resolve_chord(held: &HashSet<Modifier>, key: Option<ChordKey>) -> Option<Mode> {
+        Bindings::default().resolve(held, key)
+    }
+
+    fn holding(list: &[Modifier]) -> (StateMachine, Vec<HotkeyEvent>) {
+        let mut sm = StateMachine::new();
+        let events = list
+            .iter()
+            .flat_map(|m| sm.on_modifier_change(*m, true))
+            .collect();
+        (sm, events)
+    }
+
+    fn bound(transcribe: &str, cleanup: &str) -> StateMachine {
+        let chosen = [("transcribe", transcribe), ("cleanup", cleanup)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut sm = StateMachine::new();
+        sm.set_bindings(Bindings::parse(&chosen).unwrap());
+        sm
     }
 
     // --- resolve_chord: each chord resolves to its mode --------------------
@@ -656,10 +778,7 @@ mod tests {
     #[test]
     fn plan_meta_alt_p() {
         assert_eq!(
-            resolve_chord(
-                &mods(&[Modifier::Meta, Modifier::Alt]),
-                Some(PrintingKey::P)
-            ),
+            resolve_chord(&mods(&[Modifier::Meta, Modifier::Alt]), Some(P)),
             Some(Mode::Plan)
         );
     }
@@ -702,14 +821,14 @@ mod tests {
         // Tie at score 3 — verify it resolves deterministically to one mode and
         // never panics. (Plan is evaluated first, so it wins the tie.)
         let m = mods(&[Modifier::Meta, Modifier::Alt, Modifier::Shift]);
-        let r = resolve_chord(&m, Some(PrintingKey::P));
+        let r = resolve_chord(&m, Some(P));
         assert!(matches!(r, Some(Mode::Plan) | Some(Mode::Greppy)));
     }
 
     #[test]
     fn plan_without_shift_is_plan_not_greppy() {
         let m = mods(&[Modifier::Meta, Modifier::Alt]);
-        assert_eq!(resolve_chord(&m, Some(PrintingKey::P)), Some(Mode::Plan));
+        assert_eq!(resolve_chord(&m, Some(P)), Some(Mode::Plan));
     }
 
     // --- meta+alt alone resolves nothing (shared prefix) -------------------
@@ -725,7 +844,7 @@ mod tests {
     #[test]
     fn no_modifiers_is_nothing() {
         assert_eq!(resolve_chord(&mods(&[]), None), None);
-        assert_eq!(resolve_chord(&mods(&[]), Some(PrintingKey::P)), None);
+        assert_eq!(resolve_chord(&mods(&[]), Some(P)), None);
     }
 
     #[test]
@@ -738,14 +857,8 @@ mod tests {
     #[test]
     fn p_without_meta_alt_is_nothing() {
         // A stray P with only one of the prefix modifiers must not fire Plan.
-        assert_eq!(
-            resolve_chord(&mods(&[Modifier::Meta]), Some(PrintingKey::P)),
-            None
-        );
-        assert_eq!(
-            resolve_chord(&mods(&[Modifier::Alt]), Some(PrintingKey::P)),
-            None
-        );
+        assert_eq!(resolve_chord(&mods(&[Modifier::Meta]), Some(P)), None);
+        assert_eq!(resolve_chord(&mods(&[Modifier::Alt]), Some(P)), None);
     }
 
     // --- state machine: start on modifier change, not stray key (cf a) -----
@@ -760,22 +873,96 @@ mod tests {
     }
 
     #[test]
-    fn stray_printing_key_does_not_start_modifier_chord() {
-        // Hold ctrl+shift -> transcribe starts. A subsequent unrelated printing
-        // key never reaches on_printing_key (backend filters it), so the only
-        // way it could affect us is via on_printing_key — and even routing the
-        // *known* printing key P here must NOT start a new chord nor stop the
-        // active one (P is irrelevant to transcribe).
-        let mut sm = StateMachine::new();
-        sm.on_modifier_change(Modifier::Ctrl, true);
-        sm.on_modifier_change(Modifier::Shift, true);
-        assert_eq!(sm.active_mode(), Some(Mode::Transcribe));
+    fn a_shortcut_discards_the_recording_it_started() {
+        let (mut sm, events) = holding(&[Modifier::Ctrl, Modifier::Shift]);
+        assert_eq!(events, vec![HotkeyEvent::Start(Mode::Transcribe)]);
 
-        // Pressing P while ctrl+shift held: resolve_chord still yields
-        // Transcribe (P only matters with meta+alt), so no event.
-        let ev = sm.on_printing_key(PrintingKey::P, true);
-        assert!(ev.is_empty());
+        // Ctrl+Shift+T.
+        assert_eq!(sm.on_key(T, true), vec![HotkeyEvent::Discard]);
+        assert!(sm.on_key(T, false).is_empty());
+        // Still holding: nothing restarts, even when a modifier is re-pressed.
+        assert!(sm.on_modifier_change(Modifier::Shift, false).is_empty());
+        assert!(sm.on_modifier_change(Modifier::Shift, true).is_empty());
+
+        // Once everything is up, the hotkey works again.
+        sm.on_modifier_change(Modifier::Shift, false);
+        sm.on_modifier_change(Modifier::Ctrl, false);
+        sm.on_modifier_change(Modifier::Ctrl, true);
+        assert_eq!(
+            sm.on_modifier_change(Modifier::Shift, true),
+            vec![HotkeyEvent::Start(Mode::Transcribe)]
+        );
+    }
+
+    #[test]
+    fn keys_after_the_window_leave_a_long_dictation_alone() {
+        let (mut sm, _) = holding(&[Modifier::Ctrl, Modifier::Shift]);
+        let active = sm.active.as_mut().unwrap();
+        active.started = Instant::now()
+            .checked_sub(INTERRUPT_WINDOW + Duration::from_secs(1))
+            .unwrap();
+        assert!(sm.on_key(T, true).is_empty());
+        assert!(sm.on_other_input().is_empty());
         assert_eq!(sm.active_mode(), Some(Mode::Transcribe));
+    }
+
+    #[test]
+    fn history_waits_for_a_clean_release() {
+        let (mut sm, events) = holding(&[Modifier::Ctrl, Modifier::Alt]);
+        assert!(events.is_empty(), "not on press: {events:?}");
+        assert_eq!(
+            sm.on_modifier_change(Modifier::Alt, false),
+            vec![HotkeyEvent::Start(Mode::History)]
+        );
+        assert!(sm.on_modifier_change(Modifier::Ctrl, false).is_empty());
+
+        // Ctrl+Alt+Space belongs to another program.
+        let (mut sm, _) = holding(&[Modifier::Ctrl, Modifier::Alt]);
+        assert!(sm.on_key(ChordKey::Space, true).is_empty());
+        assert!(sm.on_key(ChordKey::Space, false).is_empty());
+        assert!(sm.on_modifier_change(Modifier::Alt, false).is_empty());
+        assert!(sm.on_modifier_change(Modifier::Ctrl, false).is_empty());
+    }
+
+    #[test]
+    fn completing_a_longer_chord_keeps_the_recording() {
+        let (mut sm, events) = holding(&[Modifier::Alt, Modifier::Shift]);
+        assert_eq!(events, vec![HotkeyEvent::Start(Mode::Cleanup)]);
+        assert!(sm.on_modifier_change(Modifier::Meta, true).is_empty());
+        assert_eq!(sm.active_mode(), Some(Mode::Greppy));
+        // Letting go of it stops once, without starting the shorter chord.
+        assert_eq!(
+            sm.on_modifier_change(Modifier::Meta, false),
+            vec![HotkeyEvent::Stop(Mode::Greppy)]
+        );
+        assert!(sm.on_modifier_change(Modifier::Alt, false).is_empty());
+    }
+
+    #[test]
+    fn a_chosen_key_chord_starts_and_stops() {
+        let mut sm = bound("Ctrl+Space", "F9");
+        assert!(sm.on_modifier_change(Modifier::Ctrl, true).is_empty());
+        assert_eq!(
+            sm.on_key(ChordKey::Space, true),
+            vec![HotkeyEvent::Start(Mode::Transcribe)]
+        );
+        // Auto-repeat changes nothing.
+        assert!(sm.on_key(ChordKey::Space, true).is_empty());
+        assert_eq!(
+            sm.on_key(ChordKey::Space, false),
+            vec![HotkeyEvent::Stop(Mode::Transcribe)]
+        );
+        sm.on_modifier_change(Modifier::Ctrl, false);
+
+        // A function key works on its own.
+        assert_eq!(
+            sm.on_key(ChordKey::Function(9), true),
+            vec![HotkeyEvent::Start(Mode::Cleanup)]
+        );
+        assert_eq!(
+            sm.on_key(ChordKey::Function(9), false),
+            vec![HotkeyEvent::Stop(Mode::Cleanup)]
+        );
     }
 
     #[test]
@@ -796,12 +983,12 @@ mod tests {
         // meta+alt+P -> Plan
         sm.on_modifier_change(Modifier::Meta, true);
         sm.on_modifier_change(Modifier::Alt, true);
-        let ev = sm.on_printing_key(PrintingKey::P, true);
+        let ev = sm.on_key(P, true);
         assert_eq!(ev, vec![HotkeyEvent::Start(Mode::Plan)]);
 
         // Release P (Plan ends), press Shift (Greppy begins). Each transition is
         // a clean single event; no double START while meta+alt stays held.
-        let ev = sm.on_printing_key(PrintingKey::P, false);
+        let ev = sm.on_key(P, false);
         assert_eq!(ev, vec![HotkeyEvent::Stop(Mode::Plan)]);
         assert_eq!(sm.active_mode(), None);
 
@@ -822,7 +1009,7 @@ mod tests {
         sm.on_modifier_change(Modifier::Shift, true);
         assert_eq!(sm.active_mode(), Some(Mode::Greppy));
 
-        let ev = sm.on_printing_key(PrintingKey::P, true);
+        let ev = sm.on_key(P, true);
         assert_eq!(
             ev,
             vec![

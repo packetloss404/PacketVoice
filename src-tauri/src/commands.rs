@@ -20,6 +20,7 @@
 //! via `#[serde(flatten)]`, a focused setter never clobbers other writers' keys.
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 use tauri::State;
 
@@ -27,6 +28,7 @@ use crate::audio::devices::{list_input_devices, AudioDevice, DeviceChoice, SYSTE
 use crate::audio::recorder::{CaptureWarning, Recorder};
 use crate::config::AppConfig;
 use crate::db::{Db, Entry, Statistics};
+use crate::hotkey::Bindings;
 use crate::state::AppState;
 
 static CONFIG_MUTATION_LOCK: Mutex<()> = Mutex::new(());
@@ -253,6 +255,25 @@ fn run_mic_test(choice: &DeviceChoice) -> Result<MicTest, String> {
         rms,
         warning: warning.map(str::to_string),
     })
+}
+
+/// The hotkey for each mode, as shown in Settings (`""` is off).
+#[tauri::command]
+pub fn get_hotkeys() -> Result<BTreeMap<String, String>, String> {
+    Ok(Bindings::from_config(load_cfg()?.hotkeys.as_ref()).to_map())
+}
+
+/// Save new hotkeys and apply them at once. Modes left out get their default,
+/// so an empty map resets everything.
+#[tauri::command]
+pub fn set_hotkeys(hotkeys: BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    let bindings = Bindings::parse(&hotkeys)?;
+    let _guard = lock_config_mutation()?;
+    let mut cfg = load_cfg()?;
+    cfg.hotkeys = (bindings != Bindings::default()).then(|| bindings.to_map());
+    save_cfg(&cfg)?;
+    crate::hotkey::chord::set_current(bindings);
+    Ok(bindings.to_map())
 }
 
 /// Every supported model and whether it is downloaded.

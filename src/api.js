@@ -103,6 +103,14 @@
     return invoke('list_audio_devices');
   }
 
+  function getHotkeys() {
+    return invoke('get_hotkeys');
+  }
+
+  function setHotkeys(hotkeys) {
+    return invoke('set_hotkeys', { hotkeys: hotkeys });
+  }
+
   function deleteEntry(id) {
     return invoke('delete_entry', { id: id });
   }
@@ -199,7 +207,9 @@
     listModels: listModels,
     downloadModel: downloadModel,
     deleteModel: deleteModel,
-    onModelProgress: onModelProgress
+    onModelProgress: onModelProgress,
+    getHotkeys: getHotkeys,
+    setHotkeys: setHotkeys
   };
 
   if (!hasTauri && global.console && global.console.warn) {

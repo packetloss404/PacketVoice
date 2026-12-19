@@ -116,6 +116,11 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_recording_seconds: Option<u32>,
 
+    /// Chords by mode name, e.g. `"transcribe": "Ctrl+Shift"`; `""` is off.
+    /// A missing mode keeps its default (see [`crate::hotkey::Bindings`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkeys: Option<BTreeMap<String, String>>,
+
     /// Overlay orb anchor. Either a preset string (`"bottom-center"`) or an
     /// object `{ "x": .., "y": .. }`; kept raw so both shapes round-trip.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -28,6 +28,14 @@ differently:
 | `Cmd/Meta+Alt+Shift` | **Greppy** | Semantic code search injected as context |
 | `Ctrl+Alt` | **History** | Open the History & Analytics window |
 
+Change or switch off any of these under **Settings → Hotkeys**: two or more
+modifiers, a modifier with a letter, digit or Space, or a function key. Keys
+still reach the app you are in, so pick a combination it does not use.
+
+Pressing another key or clicking within two seconds of a recording starting
+means you wanted a shortcut such as `Ctrl+Shift+T`, so the recording is dropped.
+History opens when you let go of its keys, and only if nothing else was pressed.
+
 Press **Esc** while a recording is transcribing to throw it away; nothing is
 pasted or saved. Let go of the chord first, because Windows claims combinations
 such as `Ctrl+Shift+Esc` for itself.
@@ -95,7 +103,8 @@ CPU-only by default. GPU backends are opt-in: `cargo tauri build --features meta
 
 - `~/.vibetotext/config.json` — audio device, whisper model, spoken language
   (English by default, or auto-detect), recording limit (60 s by default, 10 s to
-  30 min), custom dictionary, codebase path (for greppy), overlay position.
+  30 min), custom dictionary, codebase path (for greppy), overlay position,
+  hotkeys.
 - Gemini key resolution: `GEMINI_API_KEY` / `GOOGLE_API_KEY` env →
   `~/.vibetotext/.env` → legacy `config.json`. The Settings UI writes the
   private `.env` file without returning the key to the webview.

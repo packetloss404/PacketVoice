@@ -197,6 +197,8 @@ pub fn run() {
             commands::list_models,
             commands::download_model,
             commands::delete_model,
+            commands::get_hotkeys,
+            commands::set_hotkeys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PacketVoice application");

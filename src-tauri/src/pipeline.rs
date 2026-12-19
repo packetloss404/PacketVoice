@@ -30,6 +30,7 @@
 //!   RECORDING --Stop(mode)-->   PROCESSING  (transcribe + mode transform + paste)
 //!   PROCESSING --(done)-->      IDLE
 //!   RECORDING | PROCESSING --Cancel--> IDLE   (Esc)
+//!   RECORDING --Discard--> IDLE   (the hotkey was part of a shortcut)
 //! ```
 //!
 //! The worker is busy while it transcribes, so Esc cannot wait in the queue:
@@ -133,6 +134,9 @@ pub fn start(app: &tauri::AppHandle) -> Result<()> {
             .unwrap_or_default()
             .max_recording_seconds(),
     ));
+    hotkey::chord::set_current(hotkey::Bindings::from_config(
+        AppConfig::load().unwrap_or_default().hotkeys.as_ref(),
+    ));
     // Set by Esc, cleared when the next recording is admitted.
     let cancel = Arc::new(AtomicBool::new(false));
 
@@ -210,7 +214,9 @@ pub fn start(app: &tauri::AppHandle) -> Result<()> {
                 }
                 was_recording
             }
-            HotkeyEvent::Stop(_) => phase
+            // Both only act on a recording; a shortcut must not cancel a
+            // transcription that is already running.
+            HotkeyEvent::Stop(_) | HotkeyEvent::Discard => phase
                 .compare_exchange(
                     PIPELINE_RECORDING,
                     PIPELINE_PROCESSING,
@@ -331,16 +337,8 @@ impl Worker {
                     self.active = None;
                     self.phase.store(PIPELINE_IDLE, Ordering::Release);
                 }
-                HotkeyEvent::Cancel => {
-                    // Nothing to drop if the Start itself failed.
-                    if let Some(guard) = self.recording.take() {
-                        drop(guard.into_buffer());
-                        self.active = None;
-                        self.abort_recording_ui();
-                        emit_pipeline_status(&self.app, "cancelled", None);
-                        self.phase.store(PIPELINE_IDLE, Ordering::Release);
-                    }
-                }
+                HotkeyEvent::Cancel => self.drop_recording("cancelled"),
+                HotkeyEvent::Discard => self.drop_recording("ready"),
             }
         }
         tracing::info!("pipeline worker loop ended (channel closed)");
@@ -514,6 +512,18 @@ impl Worker {
         }
         tracing::info!(?mode, "utterance complete");
         Ok(())
+    }
+
+    /// Throw away the recording in progress and report `status`.
+    fn drop_recording(&mut self, status: &str) {
+        // Nothing to drop if the Start itself failed.
+        if let Some(guard) = self.recording.take() {
+            drop(guard.into_buffer());
+            self.active = None;
+            self.abort_recording_ui();
+            emit_pipeline_status(&self.app, status, None);
+            self.phase.store(PIPELINE_IDLE, Ordering::Release);
+        }
     }
 
     /// Has Esc been pressed for this utterance? Reports it if so.

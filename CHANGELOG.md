@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **Configurable hotkeys** for every mode, including single function keys, in Settings.
 - **Cancel with Esc**, during a recording or while it transcribes.
 - **Paste-failure notice**: the overlay says the text is on the clipboard when it cannot be pasted for you.
 - **Language choice** (English stays the default) and an adjustable recording limit.
@@ -12,6 +13,7 @@
 
 ### Fixed
 - The recording overlay no longer appears at startup, before anything is being recorded.
+- Ordinary shortcuts such as `Ctrl+Shift+T` no longer dictate: another key or a click just after the hotkey drops the recording, and History opens only on a clean release.
 - Showing the overlay cannot take focus from the app you are dictating into.
 - The local API's audio decoding passes lint on newer Rust releases.
 - The history list no longer stays on screen behind the Settings, Microphone, Dictionary and Analytics tabs.

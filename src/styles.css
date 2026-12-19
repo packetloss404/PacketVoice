@@ -1636,3 +1636,46 @@ body {
 .settings-section label.settings-sublabel {
   display: block;
 }
+
+/* Hotkeys */
+.hotkey-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border: none;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.hotkey-row legend {
+  float: left;
+  width: 84px;
+  color: var(--text-primary);
+}
+
+.hotkey-mod {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.hotkey-mod input {
+  accent-color: var(--accent);
+}
+
+.hotkey-row select {
+  margin-left: auto;
+  padding: 4px 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+}
+
+.hotkey-actions {
+  margin-top: 12px;
+}
