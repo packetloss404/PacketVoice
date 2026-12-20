@@ -8,13 +8,13 @@ _Open after the rename from VibeToText and the port of PacketBench's recording f
 - **Verify on macOS and Linux** — the new recording features have only been run on Windows.
 - **Verify the installers** — in particular that the new `.msi` replaces an installed VibeToText.
 - **Verify hotkeys in use** — a custom chord, that shortcuts like `Ctrl+Shift+T` paste nothing, and that History opens on release.
+- **Verify pasting into PacketBench's terminals** — PacketBench's own dictation was removed on 2026-12-19, so PacketVoice is now how its terminals get voice input. Try one with a CLI agent running.
 
 ### Later
 - **Speed** — builds use only the CPU by default. Measure that first, then try the GPU features.
 - **Linux Wayland** — paste and clipboard through `wtype` / `wl-copy` (noted in `paste.rs`; the original VibeToText falls back this way).
 - **Intel Mac installer** — see `docs/intel-mac-todo.md`.
 - **macOS entitlement** — run `scripts/check-macos-bundle.sh` on a Mac to see whether `disable-library-validation` can be dropped.
-- **Retire dictation in PacketBench** — only after PacketVoice has proved itself in daily use, including pasting into PacketBench's terminals.
 
 ## Portfolio audit backlog — 2026-07-17
 _Findings from a 2026-07-17 code audit, preserved for later._
